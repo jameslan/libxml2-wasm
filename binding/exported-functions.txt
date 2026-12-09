@@ -5,10 +5,13 @@ _xmlAddNextSibling
 _xmlAddPrevSibling
 _xmlC14NExecute
 _xmlCleanupInputCallbacks
+_xmlCopyDoc
+_xmlCopyNode
 _xmlCtxtParseDtd
 _xmlCtxtReadMemory
 _xmlCtxtSetErrorHandler
 _xmlCtxtValidateDtd
+_xmlDocCopyNode
 _xmlDocGetRootElement
 _xmlDocSetRootElement
 _xmlFreeDoc
