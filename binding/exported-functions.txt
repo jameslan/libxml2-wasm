@@ -7,6 +7,7 @@ _xmlC14NExecute
 _xmlCleanupInputCallbacks
 _xmlCreatePushParserCtxt
 _xmlCtxtGetDocument
+_xmlCtxtGetSaxHandler
 _xmlCtxtParseDtd
 _xmlCtxtReadMemory
 _xmlCtxtSetErrorHandler
@@ -51,6 +52,7 @@ _xmlRelaxNGSetValidStructuredErrors
 _xmlRelaxNGValidateDoc
 _xmlRemoveProp
 _xmlResetLastError
+_xmlSAX2StartDocument
 _xmlSaveClose
 _xmlSaveDoc
 _xmlSaveSetIndentString

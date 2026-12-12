@@ -642,7 +642,7 @@ export interface XmlSaxHandler {
      * @param namespaces The namespaces declared on this element,
      * as `[prefix, uri]` pairs; the prefix is `null` for a default namespace declaration
      * @param attributes The attributes of the element; default attributes
-     * declared in the internal DTD subset are included only when
+     * declared in the DTD are included only when
      * {@link ParseOption.XML_PARSE_DTDATTR} was set on the parser
      */
     onStartElement?: (
@@ -744,16 +744,19 @@ export interface SaxParserContext {
 // this module and keep it from ever being garbage collected.
 const saxParsers = new Map<XmlParserCtxtPtr, WeakRef<SaxParserContext>>();
 
-// Shared skeleton of the SAX trampolines: look up the live dispatch context,
-// suppress events after a failure, and never let a JS exception thrown by a
-// handler callback unwind through the C frames of the parser - that would
-// skip their cleanup - by stopping the parser and holding the exception
-// until xmlParseChunk returns.
+// Build a SAX callback. All of them share one skeleton: find the dispatch
+// context, suppress events after a failure, and never let a JS exception
+// thrown by a handler callback unwind through the C frames of the parser -
+// that would skip their cleanup - by stopping the parser and holding the
+// exception until xmlParseChunk returns.
+// `native` is libxml2's own callback of the slot, for a slot libxml2 depends
+// on (see SAX_KEPT_SLOTS): it then runs first, whatever the handler does.
 function saxCallback(
     sig: string,
     invoke: (context: SaxParserContext, ...args: number[]) => void,
+    native?: (ctxt: XmlParserCtxtPtr, ...args: number[]) => void,
 ): Pointer {
-    return libxml2.addFunction((ctxt: XmlParserCtxtPtr, ...args: number[]) => {
+    const report = (ctxt: XmlParserCtxtPtr, ...args: number[]) => {
         const context = saxParsers.get(ctxt)?.deref();
         /* c8 ignore next 3, defensive: callbacks are suppressed after a failure */
         if (!context || context.failure) {
@@ -765,12 +768,18 @@ function saxCallback(
             context.failure = { error: err };
             libxml2._xmlStopParser(ctxt);
         }
-    }, sig);
+    };
+    return libxml2.addFunction(native ? (ctxt: XmlParserCtxtPtr, ...args: number[]) => {
+        native(ctxt, ...args);
+        report(ctxt, ...args);
+    } : report, sig);
 }
 
+// libxml2's own startDocument creates the document in which its DTD callbacks
+// keep the declarations; without it, each of them returns without doing anything.
 const saxStartDocument = saxCallback('vi', (context) => {
     context.handler.onStartDocument?.();
-});
+}, libxml2._xmlSAX2StartDocument);
 
 const saxEndDocument = saxCallback('vi', (context) => {
     context.handler.onEndDocument?.();
@@ -877,13 +886,26 @@ const saxProcessingInstruction = saxCallback('viii', (context, target, data) => 
  * 30 endElementNs       31 serror
  */
 enum SaxHandlerSlot {
+    internalSubset = 0,
+    isStandalone = 1,
+    hasInternalSubset = 2,
+    hasExternalSubset = 3,
+    resolveEntity = 4,
+    getEntity = 5,
+    entityDecl = 6,
+    notationDecl = 7,
+    attributeDecl = 8,
+    elementDecl = 9,
+    unparsedEntityDecl = 10,
     startDocument = 12,
     endDocument = 13,
     characters = 17,
     ignorableWhitespace = 18,
     processingInstruction = 19,
     comment = 20,
+    getParameterEntity = 24,
     cdataBlock = 25,
+    externalSubset = 26,
     initialized = 27,
     startElementNs = 29,
     endElementNs = 30,
@@ -891,17 +913,42 @@ enum SaxHandlerSlot {
 
 const SAX_HANDLER_SLOT_COUNT = 32;
 
-// Magic value in the `initialized` field enabling the SAX2 interface;
-// without it, xmlCreatePushParserCtxt copies only the SAX1-sized prefix
-// of the struct and drops startElementNs/endElementNs.
-const XML_SAX2_MAGIC = 0xDEEDBEAF;
+// The slots of libxml2's own SAX2 handler that are kept: the callbacks
+// processing the DTD.
+// They have no JavaScript counterpart - getEntity has to return a libxml2
+// entity, externalSubset has to load and parse the external subset - and
+// libxml2 relies on them to keep the declarations of both subsets: left empty,
+// it neither expands parameter entities nor loads anything external, and
+// reports references to the entities it didn't keep as undeclared.
+// startDocument belongs to them: it creates the document that holds the DTD,
+// the only part of the input that the push parser retains.
+// `initialized` holds the magic value enabling the SAX2 interface, without
+// which libxml2 ignores startElementNs and endElementNs.
+const SAX_KEPT_SLOTS: readonly SaxHandlerSlot[] = [
+    SaxHandlerSlot.internalSubset,
+    SaxHandlerSlot.isStandalone,
+    SaxHandlerSlot.hasInternalSubset,
+    SaxHandlerSlot.hasExternalSubset,
+    SaxHandlerSlot.resolveEntity,
+    SaxHandlerSlot.getEntity,
+    SaxHandlerSlot.entityDecl,
+    SaxHandlerSlot.notationDecl,
+    SaxHandlerSlot.attributeDecl,
+    SaxHandlerSlot.elementDecl,
+    SaxHandlerSlot.unparsedEntityDecl,
+    SaxHandlerSlot.startDocument,
+    SaxHandlerSlot.getParameterEntity,
+    SaxHandlerSlot.externalSubset,
+    SaxHandlerSlot.initialized,
+];
 
 /**
  * Create a libxml2 push parser context with SAX callbacks
  * dispatching to `handler`.
  *
- * Only the struct slots for callbacks present on `handler` are populated,
- * so skipped events never cross the WebAssembly boundary.
+ * Only the struct slots for callbacks present on `handler` are populated
+ * with a JavaScript callback, so skipped events never cross the WebAssembly
+ * boundary; the DTD is left to libxml2's own callbacks (see SAX_KEPT_SLOTS).
  *
  * @returns the parser context - 0 on failure - and the dispatch context that
  * the caller has to keep alive for as long as the parser is used.
@@ -912,16 +959,28 @@ export function xmlCreatePushParserCtxt(
     filename: string | null,
 ): [XmlParserCtxtPtr, SaxParserContext] {
     const context: SaxParserContext = { handler, reportDtdDefaultedAttrs: false };
-    const sax = libxml2._malloc(SAX_HANDLER_SLOT_COUNT * 4);
-    /* c8 ignore next 5, defensive: the allocation fails only when out of memory */
-    if (!sax) {
-        // a NULL handler would select libxml2's default, tree building one,
-        // which reports nothing and defeats the purpose of the push parser
+    // Created without a handler, the context gets libxml2's own SAX2 one.
+    // The user data is left NULL as well: libxml2's callbacks expect it to be
+    // the context itself, which is what it then defaults to.
+    const ctxt = withStringUTF8(
+        filename,
+        (buf) => libxml2._xmlCreatePushParserCtxt(0, 0, 0, 0, buf),
+    );
+    /* c8 ignore next 3, defensive: the creation fails only when out of memory */
+    if (!ctxt) {
         return [0, context];
     }
-    const base = sax / 4;
+    // Of that handler keep the DTD callbacks only: the others build the
+    // document tree, which this parser is there to avoid.
+    // The view is taken only now: the creation may have grown the memory,
+    // which replaces the HEAP views.
     const slots = libxml2.HEAP32;
-    slots.fill(0, base, base + SAX_HANDLER_SLOT_COUNT);
+    const base = libxml2._xmlCtxtGetSaxHandler(ctxt) / slots.BYTES_PER_ELEMENT;
+    for (let slot = 0; slot < SAX_HANDLER_SLOT_COUNT; slot += 1) {
+        if (!SAX_KEPT_SLOTS.includes(slot)) {
+            slots[base + slot] = 0;
+        }
+    }
     if (handler.onStartDocument) {
         slots[base + SaxHandlerSlot.startDocument] = saxStartDocument;
     }
@@ -951,15 +1010,6 @@ export function xmlCreatePushParserCtxt(
     if (handler.onProcessingInstruction) {
         slots[base + SaxHandlerSlot.processingInstruction] = saxProcessingInstruction;
     }
-    slots[base + SaxHandlerSlot.initialized] = XML_SAX2_MAGIC;
-    // user data is left NULL: ctxt->userData then defaults to the context
-    // itself, which is what the shared callbacks above use as dispatch key
-    const ctxt = withStringUTF8(
-        filename,
-        (buf) => libxml2._xmlCreatePushParserCtxt(sax, 0, 0, 0, buf),
-    );
-    // the context copies the struct, it doesn't keep the pointer
-    libxml2._free(sax);
     if (ctxt) {
         saxParsers.set(ctxt, new WeakRef(context));
     }
@@ -1002,12 +1052,11 @@ export function xmlParseChunk(
  */
 export function xmlFreeSaxParserCtxt(ctxt: XmlParserCtxtPtr): void {
     saxParsers.delete(ctxt);
-    // Even in SAX mode, libxml2 keeps the entities declared in the internal
-    // subset in a document of its own, and releases it only when the parse
-    // runs to its end - not when it is stopped, fails or is abandoned.
-    // xmlFreeParserCtxt doesn't free it either; xmlCtxtGetDocument detaches
-    // it from the context, either handing it over or freeing it itself
-    // (after a fatal error).
+    // The document that libxml2's startDocument callback created to hold the
+    // DTD belongs to the caller, as the result of a tree building parse does:
+    // xmlFreeParserCtxt doesn't free it. xmlCtxtGetDocument detaches it from
+    // the context, either handing it over or freeing it itself (after a
+    // fatal error).
     const doc = libxml2._xmlCtxtGetDocument(ctxt);
     if (doc) {
         libxml2._xmlFreeDoc(doc);

@@ -62,7 +62,7 @@ function isUint8Array(chunk: unknown): chunk is Uint8Array {
  * the callbacks always receive UTF-8 data.
  *
  * Entity references - predefined (`&amp;` …), character references
- * (`&#xA9;` …) and entities declared in the internal DTD subset -
+ * (`&#xA9;` …) and entities declared in the DTD -
  * are substituted in element content, and their replacement text is
  * reported through the regular callbacks:
  * {@link XmlSaxHandler#onCharacters} for character data,
@@ -70,6 +70,11 @@ function isUint8Array(chunk: unknown): chunk is Uint8Array {
  * In attribute values, references to DTD-declared entities are passed
  * through literally unless {@link ParseOption.XML_PARSE_NOENT} is set -
  * see {@link XmlSaxAttribute#value}.
+ *
+ * The DTD is processed by libxml2 as it is for {@link XmlDocument}, and is
+ * the one part of the input that the parser keeps, until it is disposed.
+ * Nothing external - the external subset, external entities - is read
+ * unless a {@link ParseOption} asks for it.
  *
  * Like other objects owning libxml2 memory, the parser must be released with
  * {@link dispose}, or a `using` declaration.
@@ -153,8 +158,8 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
      * @throws {@link XmlError} when a document encoding is passed - the push
      * parser detects the encoding from the document itself - or when
      * {@link ParseOption.XML_PARSE_DTDVALID} is requested: libxml2 validates
-     * against the tree that this parser deliberately doesn't build, so the
-     * option would silently accept invalid documents.
+     * the elements against the tree that this parser deliberately doesn't
+     * build, so the option would silently accept invalid documents.
      * @throws {@link XmlError} when {@link ParseOptions#option} contains bits
      * that this build of libxml2 doesn't support, which it would otherwise
      * silently ignore.

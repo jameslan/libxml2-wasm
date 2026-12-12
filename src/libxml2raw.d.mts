@@ -48,6 +48,7 @@ export class LibXml2 {
         filename: CString,
     ): XmlParserCtxtPtr;
     _xmlCtxtGetDocument(ctxt: XmlParserCtxtPtr): XmlDocPtr;
+    _xmlCtxtGetSaxHandler(ctxt: XmlParserCtxtPtr): Pointer;
     _xmlCtxtParseDtd(
         ctxt: XmlParserCtxtPtr,
         input: XmlParserInputPtr,
@@ -128,6 +129,7 @@ export class LibXml2 {
     _xmlRelaxNGValidateDoc(ctxt: XmlRelaxNGValidCtxtPtr, doc: XmlDocPtr): number;
     _xmlRemoveProp(cur: XmlAttrPtr): number;
     _xmlResetLastError(): void;
+    _xmlSAX2StartDocument(ctxt: XmlParserCtxtPtr): void;
     _xmlSaveClose(ctxt: XmlSaveCtxtPtr): void;
     _xmlSaveDoc(ctxt: XmlSaveCtxtPtr, doc: XmlDocPtr): number;
     _xmlSaveSetIndentString(ctxt: XmlSaveCtxtPtr, indent: CString): number;

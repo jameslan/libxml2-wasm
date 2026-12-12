@@ -96,21 +96,32 @@ are small, so they are delivered as JavaScript strings.
 # Entities
 
 Predefined entities (`&amp;` …), character references (`&#xA9;` …) and
-entities declared in the internal DTD subset are substituted in element content,
+entities declared in the DTD are substituted in element content,
 and their replacement text is reported through the regular callbacks:
 `onCharacters` for character data and,
 should the entity contain markup, the element callbacks for that markup.
 
-External entities follow libxml2's usual rules, shared with DOM parsing:
+The DTD is processed by libxml2 itself, exactly as in DOM parsing,
+and is the one part of the input that the parser keeps in memory, until it is disposed.
+The internal subset is always read, parameter entities included.
+Anything external follows libxml2's usual rules:
 nothing is loaded by default - the WebAssembly module has no I/O of its own.
-When {@link libxml2-wasm!ParseOption.XML_PARSE_NOENT | `XML_PARSE_NOENT`} is set,
-libxml2 attempts to load external entities through the registered
+libxml2 attempts to load the external DTD subset and external parameter entities when
+{@link libxml2-wasm!ParseOption.XML_PARSE_DTDLOAD | `XML_PARSE_DTDLOAD`} or
+{@link libxml2-wasm!ParseOption.XML_PARSE_DTDATTR | `XML_PARSE_DTDATTR`} is set,
+and external entities of either kind when
+{@link libxml2-wasm!ParseOption.XML_PARSE_NOENT | `XML_PARSE_NOENT`} is set,
+through the registered
 [Virtual IO input providers](io.md#virtualio-and-xinclude-experimental);
 set {@link libxml2-wasm!ParseOption.XML_PARSE_NO_XXE | `XML_PARSE_NO_XXE`}
 to forbid that for untrusted documents.
-The external DTD subset itself is never loaded -
-{@link libxml2-wasm!ParseOption.XML_PARSE_DTDLOAD | `XML_PARSE_DTDLOAD`} has no effect here -
-so entity declarations are only picked up from the internal subset.
+
+A reference to an entity that was not read is left out of the reported content.
+For an external entity without `XML_PARSE_NOENT`, that happens silently.
+For an entity declared in an external subset or parameter entity that was not loaded,
+libxml2 reports `Entity 'name' not defined`, as it does in DOM parsing:
+as an error, which makes `finish` throw, when `XML_PARSE_DTDLOAD` or `XML_PARSE_DTDATTR` is set,
+or `XML_PARSE_NOENT` without `XML_PARSE_NO_XXE`, and as a warning otherwise.
 
 Two quirks are inherited from libxml2's SAX interface, both in **attribute** values:
 an ampersand - however it is written, `&amp;` or `&#38;` -
@@ -158,12 +169,12 @@ const parser = XmlSaxParser.create(handler, { option: ParseOption.XML_PARSE_HUGE
 {@link libxml2-wasm!ParseOption.XML_PARSE_DTDVALID | `XML_PARSE_DTDVALID`} is rejected by
 `create`: libxml2 validates against the document tree, which this parser deliberately does not
 build, so the option would silently accept invalid documents.
-Default attributes declared in the internal DTD subset are added to `onStartElement`'s
+Default attributes declared in the DTD are added to `onStartElement`'s
 `attributes` array only when
 {@link libxml2-wasm!ParseOption.XML_PARSE_DTDATTR | `XML_PARSE_DTDATTR`} is set,
 matching DOM parsing; otherwise they are omitted.
-As noted above, the option's implied `XML_PARSE_DTDLOAD` has no effect on the push parser,
-so this only applies to defaults declared in the internal subset.
+As noted above, the option implies `XML_PARSE_DTDLOAD`,
+so it also brings in the defaults declared in the external subset.
 
 The options that {@link libxml2-wasm!ParseOption | `ParseOption`} documents as
 not supported by the push parser cannot be relied on here either.

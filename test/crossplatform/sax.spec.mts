@@ -3,12 +3,16 @@ import { expect } from 'chai';
 import {
     diag,
     ParseOption,
+    XmlBufferInputProvider,
+    xmlCleanupInputProvider,
+    XmlDocument,
     XmlError,
     XmlParseError,
+    xmlRegisterInputProvider,
     XmlSaxParser,
 } from '@libxml2-wasm/lib/index.mjs';
 
-import type { XmlSaxHandler } from '@libxml2-wasm/lib/index.mjs';
+import type { ErrorDetail, XmlSaxHandler } from '@libxml2-wasm/lib/index.mjs';
 
 const encoder = new TextEncoder();
 
@@ -36,7 +40,7 @@ function parse(
     handler: XmlSaxHandler,
     option?: ParseOption,
     chunkSize?: number,
-): void {
+): ErrorDetail[] {
     const bytes = typeof xml === 'string' ? encoder.encode(xml) : xml;
     const size = chunkSize ?? bytes.length;
     using parser = XmlSaxParser.create(handler, option === undefined ? {} : { option });
@@ -44,16 +48,19 @@ function parse(
         parser.push(bytes.subarray(offset, offset + size));
     }
     parser.finish();
+    return parser.warnings;
 }
 
 function textOf(
     xml: string,
     option?: ParseOption,
     chunkSize?: number,
+    callbacks: XmlSaxHandler = {},
 ): string {
     const decoder = new TextDecoder();
     let text = '';
     parse(xml, {
+        ...callbacks,
         onCharacters: (data) => {
             text += decoder.decode(data, { stream: true });
         },
@@ -375,6 +382,261 @@ describe('XmlSaxParser', () => {
                 ['endElementNs', 'doc', null, null],
                 ['endDocument'],
             ]);
+        });
+    });
+
+    describe('DTD', () => {
+        // what was asked of the input provider
+        const loaded: string[] = [];
+
+        class RecordingProvider extends XmlBufferInputProvider {
+            override match(filename: string): boolean {
+                loaded.push(filename);
+                return super.match(filename);
+            }
+        }
+
+        beforeEach(() => {
+            loaded.length = 0;
+            xmlRegisterInputProvider(new RecordingProvider({
+                'ext.dtd': encoder.encode('<!ATTLIST doc ext CDATA "dflt"><!ENTITY e "DTD">'),
+                'pe.ent': encoder.encode('<!ATTLIST doc pe CDATA "dflt"><!ENTITY e "PE">'),
+                'e.xml': encoder.encode('<b>entity</b>'),
+            }));
+        });
+
+        afterEach(() => {
+            xmlCleanupInputProvider();
+        });
+
+        interface Content {
+            text: string;
+            // of the root element
+            attributes: [name: string, value: string][];
+            warnings: string[];
+        }
+
+        function contentOf(xml: string, option?: ParseOption, chunkSize?: number): Content {
+            const decoder = new TextDecoder();
+            let text = '';
+            let attributes: Content['attributes'] | undefined;
+            const warnings = parse(xml, {
+                onStartElement: (localName, prefix, namespaceUri, namespaces, attrs) => {
+                    attributes ??= attrs.map((a) => [a.localName, a.value]);
+                },
+                onCharacters: (data) => {
+                    text += decoder.decode(data, { stream: true });
+                },
+            }, option, chunkSize);
+            return {
+                text,
+                attributes: attributes ?? [],
+                warnings: warnings.map((w) => w.message),
+            };
+        }
+
+        const internalPe = '<!DOCTYPE doc ['
+            + '<!ENTITY % p "<!ATTLIST doc a CDATA \'dflt\'><!ENTITY e \'PE\'>">%p;'
+            + ']><doc>1&e;2</doc>';
+        const standalonePe = `<?xml version="1.0" standalone="yes"?>${internalPe}`;
+        const recursivePe = '<!DOCTYPE doc [<!ENTITY % p "&#37;p;">%p;]><doc/>';
+        const externalSubset = '<!DOCTYPE doc SYSTEM "ext.dtd"><doc>1&e;2</doc>';
+        const externalPe = '<!DOCTYPE doc [<!ENTITY % p SYSTEM "pe.ent">%p;]><doc>1&e;2</doc>';
+        const externalEntity = '<!DOCTYPE doc [<!ENTITY e SYSTEM "e.xml">]><doc>1&e;2</doc>';
+
+        it('expands parameter entities of the internal subset', () => {
+            expect(contentOf(internalPe)).to.deep.equal({
+                text: '1PE2', attributes: [], warnings: [],
+            });
+            expect(loaded).to.be.empty;
+        });
+
+        it('reports default attributes declared through a parameter entity', () => {
+            expect(contentOf(internalPe, ParseOption.XML_PARSE_DTDATTR).attributes)
+                .to.deep.equal([['a', 'dflt']]);
+        });
+
+        it('keeps the DTD when the handler has onStartDocument', () => {
+            // libxml2 creates the document that holds the DTD in its own
+            // startDocument callback, which the one of the handler replaces
+            expect(textOf(internalPe, undefined, undefined, { onStartDocument: () => {} }))
+                .to.equal('1PE2');
+        });
+
+        it('accepts a standalone document using a parameter entity', () => {
+            expect(contentOf(standalonePe).text).to.equal('1PE2');
+        });
+
+        it('rejects a parameter entity referring to itself', () => {
+            expect(() => contentOf(recursivePe))
+                .to.throw(XmlParseError, 'Detected an entity reference loop');
+        });
+
+        it('does not load the external subset by default', () => {
+            expect(contentOf(externalSubset)).to.deep.equal({
+                text: '12', attributes: [], warnings: ['Entity \'e\' not defined\n'],
+            });
+            expect(loaded).to.be.empty;
+        });
+
+        it('loads the external subset with XML_PARSE_DTDLOAD', () => {
+            expect(contentOf(externalSubset, ParseOption.XML_PARSE_DTDLOAD)).to.deep.equal({
+                text: '1DTD2', attributes: [], warnings: [],
+            });
+            expect(loaded).to.deep.equal(['ext.dtd']);
+        });
+
+        it('reports default attributes of the external subset with XML_PARSE_DTDATTR', () => {
+            expect(contentOf(externalSubset, ParseOption.XML_PARSE_DTDATTR)).to.deep.equal({
+                text: '1DTD2', attributes: [['ext', 'dflt']], warnings: [],
+            });
+            expect(loaded).to.deep.equal(['ext.dtd']);
+        });
+
+        it('loads the external subset of a document pushed byte by byte', () => {
+            expect(contentOf(externalSubset, ParseOption.XML_PARSE_DTDATTR, 1)).to.deep.equal({
+                text: '1DTD2', attributes: [['ext', 'dflt']], warnings: [],
+            });
+        });
+
+        it('warns about an external subset that cannot be loaded', () => {
+            const { text, warnings } = contentOf(
+                '<!DOCTYPE doc SYSTEM "missing.dtd"><doc>1</doc>',
+                ParseOption.XML_PARSE_DTDLOAD,
+            );
+            expect(text).to.equal('1');
+            expect(warnings).to.have.lengthOf(1);
+            expect(warnings[0]).to.contain('failed to load "missing.dtd"');
+        });
+
+        it('loads external parameter entities with XML_PARSE_DTDLOAD', () => {
+            expect(contentOf(externalPe).text).to.equal('12');
+            expect(loaded).to.be.empty;
+            expect(contentOf(externalPe, ParseOption.XML_PARSE_DTDATTR)).to.deep.equal({
+                text: '1PE2', attributes: [['pe', 'dflt']], warnings: [],
+            });
+            expect(loaded).to.deep.equal(['pe.ent']);
+        });
+
+        it('leaves out a reference to an external entity without XML_PARSE_NOENT', () => {
+            expect(contentOf(externalEntity)).to.deep.equal({
+                text: '12', attributes: [], warnings: [],
+            });
+            expect(loaded).to.be.empty;
+        });
+
+        it('loads external entities with XML_PARSE_NOENT', () => {
+            const events: SaxEvent[] = [];
+            parse(externalEntity, recordingHandler(events), ParseOption.XML_PARSE_NOENT);
+            expect(events).to.deep.equal([
+                ['startDocument'],
+                ['startElementNs', 'doc', null, null, [], []],
+                ['characters', '1'],
+                ['startElementNs', 'b', null, null, [], []],
+                ['characters', 'entity'],
+                ['endElementNs', 'b', null, null],
+                ['characters', '2'],
+                ['endElementNs', 'doc', null, null],
+                ['endDocument'],
+            ]);
+            expect(loaded).to.deep.equal(['e.xml']);
+        });
+
+        it('loads nothing external with XML_PARSE_NO_XXE', () => {
+            const option = ParseOption.XML_PARSE_DTDATTR
+                | ParseOption.XML_PARSE_NOENT
+                | ParseOption.XML_PARSE_NO_XXE;
+            expect(contentOf('<!DOCTYPE doc SYSTEM "ext.dtd"><doc>1</doc>', option).attributes)
+                .to.be.empty;
+            expect(contentOf(externalEntity, option).text).to.equal('12');
+            expect(loaded).to.be.empty;
+        });
+
+        it('stops while the content of an external entity is reported', () => {
+            const names: string[] = [];
+            using parser = XmlSaxParser.create({
+                onStartElement: (localName) => {
+                    names.push(localName);
+                    if (localName === 'b') {
+                        parser.stop();
+                    }
+                },
+            }, { option: ParseOption.XML_PARSE_NOENT });
+            parser.push(encoder.encode(`${externalEntity}<!-- more -->`));
+            expect(parser.terminated).to.be.true;
+            expect(names).to.deep.equal(['doc', 'b']);
+        });
+
+        describe('processes the DTD as the tree parser does', () => {
+            const documents = {
+                'internal subset': '<!DOCTYPE doc ['
+                    + '<!ATTLIST doc a CDATA "dflt" t NMTOKENS #IMPLIED><!ENTITY e "v">'
+                    + ']><doc t=" x  y ">1&e;2</doc>',
+                'internal parameter entity': internalPe,
+                'parameter entity in a standalone document': standalonePe,
+                'parameter entity referring to itself': recursivePe,
+                'undeclared parameter entity': '<!DOCTYPE doc [%p;]><doc>1&e;2</doc>',
+                'external subset': externalSubset,
+                'external subset of a standalone document':
+                    `<?xml version="1.0" standalone="yes"?>${externalSubset}`,
+                'external subset that cannot be loaded':
+                    '<!DOCTYPE doc SYSTEM "missing.dtd"><doc>1&e;2</doc>',
+                'external parameter entity': externalPe,
+                'external entity': externalEntity,
+                'unparsed entity': '<!DOCTYPE doc ['
+                    + '<!NOTATION n SYSTEM "n"><!ENTITY e SYSTEM "e.gif" NDATA n>'
+                    + ']><doc>1&e;2</doc>',
+                'xml:id declared with another type than ID':
+                    '<!DOCTYPE doc [<!ATTLIST doc xml:id CDATA #IMPLIED>]><doc xml:id="i"/>',
+                'undeclared entity without DTD': '<doc>1&e;2</doc>',
+            };
+            const options = {
+                'no option': ParseOption.XML_PARSE_DEFAULT,
+                XML_PARSE_DTDLOAD: ParseOption.XML_PARSE_DTDLOAD,
+                XML_PARSE_DTDATTR: ParseOption.XML_PARSE_DTDATTR,
+                XML_PARSE_NOENT: ParseOption.XML_PARSE_NOENT,
+                'XML_PARSE_NOENT | XML_PARSE_DTDATTR':
+                    ParseOption.XML_PARSE_NOENT | ParseOption.XML_PARSE_DTDATTR,
+                'XML_PARSE_NOENT | XML_PARSE_DTDATTR | XML_PARSE_NO_XXE':
+                    ParseOption.XML_PARSE_NOENT
+                    | ParseOption.XML_PARSE_DTDATTR
+                    | ParseOption.XML_PARSE_NO_XXE,
+            };
+
+            type Outcome = Omit<Content, 'warnings'> | { error: string };
+
+            function attempt(read: () => Outcome): Outcome {
+                try {
+                    return read();
+                } catch (err) {
+                    if (!(err instanceof XmlParseError)) {
+                        throw err;
+                    }
+                    return { error: err.details[0].message };
+                }
+            }
+
+            Object.entries(documents).forEach(([name, xml]) => {
+                Object.entries(options).forEach(([optionName, option]) => {
+                    it(`${name}, ${optionName}`, () => {
+                        const tree = attempt(() => {
+                            using doc = XmlDocument.fromString(xml, { option });
+                            return {
+                                text: doc.root.content,
+                                attributes: doc.root.attrs.map((a) => [a.name, a.value]),
+                            };
+                        });
+                        const treeLoaded = [...loaded];
+                        loaded.length = 0;
+                        const sax = attempt(() => {
+                            const { text, attributes } = contentOf(xml, option);
+                            return { text, attributes };
+                        });
+                        expect(sax).to.deep.equal(tree);
+                        expect(loaded).to.deep.equal(treeLoaded);
+                    });
+                });
+            });
         });
     });
 

@@ -8,8 +8,8 @@ const ITERATIONS = 16;
 
 /**
  * A document declaring a 4MB entity in its internal subset, cut short after the
- * first element: even in SAX mode, libxml2 keeps the entities it parsed in a
- * document of its own, and releases it only when the parse runs to its end.
+ * first element: even in SAX mode, libxml2 keeps the DTD in a document of its
+ * own, which freeing the parser context doesn't release.
  */
 const prologue = encoder.encode(
     `<!DOCTYPE d [<!ENTITY big "${'x'.repeat(4 * 1024 * 1024)}">]><d><a/>`,
@@ -35,7 +35,7 @@ function retained(parse: () => void): number {
 }
 
 describe('XmlSaxParser memory', () => {
-    // without the release of the entity store in xmlFreeSaxParserCtxt, every
+    // without the release of the DTD document in xmlFreeSaxParserCtxt, every
     // iteration leaks its 4MB entity, i.e. >100MB over the loop
     const budget = 32 * 1024 * 1024;
 
