@@ -655,6 +655,28 @@ describe('XmlSaxParser', () => {
             parser.finish();
         }
 
+        it('reports every name of a document using thousands of them', () => {
+            // far more names than the parser remembers the decoded form of,
+            // each used by a start tag, an end tag and an attribute, twice
+            const names = Array.from({ length: 10000 }, (unused, i) => `n${i}`);
+            const elements = names.map((name) => `<${name} ${name}="v"></${name}>`).join('');
+            const started: string[] = [];
+            const ended: string[] = [];
+            const attributes: string[] = [];
+            parse(`<doc>${elements}${elements}</doc>`, {
+                onStartElement: (localName, prefix, namespaceUri, namespaces, attrs) => {
+                    started.push(localName);
+                    attributes.push(...attrs.map((a) => a.localName));
+                },
+                onEndElement: (localName) => {
+                    ended.push(localName);
+                },
+            });
+            expect(started).to.deep.equal(['doc', ...names, ...names]);
+            expect(ended).to.deep.equal([...names, ...names, 'doc']);
+            expect(attributes).to.deep.equal([...names, ...names]);
+        });
+
         it('streams a text node larger than 10MB without XML_PARSE_HUGE', () => {
             let length = 0;
             using parser = XmlSaxParser.create({

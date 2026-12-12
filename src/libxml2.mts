@@ -734,6 +734,32 @@ export interface SaxParserContext {
     // to trim them when the option is off, the same way its own tree-building
     // SAX2 callback does.
     readonly reportDtdDefaultedAttrs: boolean;
+    // The names decoded so far, by their address (see saxName)
+    readonly names: Map<CString, string>;
+}
+
+// The most names that a dispatch context remembers. A document seldom uses
+// more than a few dozen; one made of nothing but distinct names should not
+// make the parser hold on to all of them.
+const SAX_NAME_CACHE_SIZE = 4096;
+
+// Decode the name of an element or an attribute, a prefix or a namespace URI.
+// libxml2 interns these in the dictionary of the parser context, where a
+// string keeps its address and its content for as long as the context lives,
+// and a document repeats the same few all the time: each is decoded once.
+function saxName(context: SaxParserContext, str: CString): string {
+    let name = context.names.get(str);
+    if (name === undefined) {
+        name = libxml2.UTF8ToString(str);
+        if (context.names.size < SAX_NAME_CACHE_SIZE) {
+            context.names.set(str, name);
+        }
+    }
+    return name;
+}
+
+function nullableSaxName(context: SaxParserContext, str: CString): string | null {
+    return str === 0 ? null : saxName(context, str);
 }
 
 // The dispatch context of the parser that xmlParseChunk is running for:
@@ -809,8 +835,8 @@ const saxStartElementNs = saxCallback('viiiiiiiii', (
     const nsBase = namespaces / ptrs.BYTES_PER_ELEMENT;
     for (let slot = nsBase, end = nsBase + nbNamespaces * 2; slot < end; slot += 2) {
         nsDecls.push([
-            nullableUTF8ToString(ptrs[slot]),
-            libxml2.UTF8ToString(ptrs[slot + 1]),
+            nullableSaxName(context, ptrs[slot]),
+            saxName(context, ptrs[slot + 1]),
         ]);
     }
     // attributes is an array of nbAttributes
@@ -828,16 +854,16 @@ const saxStartElementNs = saxCallback('viiiiiiiii', (
         const value = ptrs[slot + 3];
         const valueEnd = ptrs[slot + 4];
         attrs.push({
-            localName: libxml2.UTF8ToString(ptrs[slot]),
-            prefix: nullableUTF8ToString(ptrs[slot + 1]),
-            namespaceUri: nullableUTF8ToString(ptrs[slot + 2]),
+            localName: saxName(context, ptrs[slot]),
+            prefix: nullableSaxName(context, ptrs[slot + 1]),
+            namespaceUri: nullableSaxName(context, ptrs[slot + 2]),
             value: valueEnd > value ? libxml2.UTF8ToString(value, valueEnd - value) : '',
         });
     }
     context.handler.onStartElement(
-        libxml2.UTF8ToString(localName),
-        nullableUTF8ToString(prefix),
-        nullableUTF8ToString(uri),
+        saxName(context, localName),
+        nullableSaxName(context, prefix),
+        nullableSaxName(context, uri),
         nsDecls,
         attrs,
     );
@@ -845,9 +871,9 @@ const saxStartElementNs = saxCallback('viiiiiiiii', (
 
 const saxEndElementNs = saxCallback('viiii', (context, localName, prefix, uri) => {
     context.handler.onEndElement?.(
-        libxml2.UTF8ToString(localName),
-        nullableUTF8ToString(prefix),
-        nullableUTF8ToString(uri),
+        saxName(context, localName),
+        nullableSaxName(context, prefix),
+        nullableSaxName(context, uri),
     );
 });
 
@@ -962,7 +988,7 @@ export function xmlCreatePushParserCtxt(
     filename: string | null,
     reportDtdDefaultedAttrs: boolean,
 ): [XmlParserCtxtPtr, SaxParserContext] {
-    const context: SaxParserContext = { handler, reportDtdDefaultedAttrs };
+    const context: SaxParserContext = { handler, reportDtdDefaultedAttrs, names: new Map() };
     // Created without a handler, the context gets libxml2's own SAX2 one.
     // The user data is left NULL as well: libxml2's callbacks expect it to be
     // the context itself, which is what it then defaults to.
