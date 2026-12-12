@@ -46,6 +46,30 @@ function parse(
     parser.finish();
 }
 
+function textOf(
+    xml: string,
+    option?: ParseOption,
+    chunkSize?: number,
+): string {
+    const decoder = new TextDecoder();
+    let text = '';
+    parse(xml, {
+        characters: (data) => {
+            text += decoder.decode(data, { stream: true });
+        },
+    }, option, chunkSize);
+    return text;
+}
+
+function attributesOf(xml: string, option?: ParseOption) {
+    const attributes: unknown[] = [];
+    parse(xml, {
+        startElementNs: (localName, prefix, namespaceUri, namespaces, attrs) => attributes
+            .push(...attrs),
+    }, option);
+    return attributes;
+}
+
 describe('XmlSaxParser', () => {
     describe('create', () => {
         it('rejects an explicit document encoding', () => {
@@ -70,32 +94,18 @@ describe('XmlSaxParser', () => {
         });
 
         it('accepts DTD driven default attributes', () => {
-            const attributes: unknown[] = [];
-            parse(
+            expect(attributesOf(
                 '<!DOCTYPE d [<!ELEMENT d EMPTY><!ATTLIST d a CDATA "dflt">]><d/>',
-                {
-                    startElementNs: (localName, prefix, namespaceUri, namespaces, attrs) => {
-                        attributes.push(...attrs);
-                    },
-                },
                 ParseOption.XML_PARSE_DTDATTR,
-            );
-            expect(attributes).to.deep.equal([{
+            )).to.deep.equal([{
                 localName: 'a', prefix: null, namespaceUri: null, value: 'dflt',
             }]);
         });
 
         it('omits DTD driven default attributes without XML_PARSE_DTDATTR', () => {
-            const attributes: unknown[] = [];
-            parse(
+            expect(attributesOf(
                 '<!DOCTYPE d [<!ELEMENT d EMPTY><!ATTLIST d a CDATA "dflt">]><d b="x"/>',
-                {
-                    startElementNs: (localName, prefix, namespaceUri, namespaces, attrs) => {
-                        attributes.push(...attrs);
-                    },
-                },
-            );
-            expect(attributes).to.deep.equal([{
+            )).to.deep.equal([{
                 localName: 'b', prefix: null, namespaceUri: null, value: 'x',
             }]);
         });
@@ -171,14 +181,7 @@ describe('XmlSaxParser', () => {
         });
 
         it('reports CDATA sections through characters when cdataBlock is not set', () => {
-            let text = '';
-            const decoder = new TextDecoder();
-            parse('<doc><![CDATA[raw <>&]]></doc>', {
-                characters: (data) => {
-                    text += decoder.decode(data, { stream: true });
-                },
-            });
-            expect(text).to.equal('raw <>&');
+            expect(textOf('<doc><![CDATA[raw <>&]]></doc>')).to.equal('raw <>&');
         });
 
         it('stops reporting startElementNs when it is removed mid-parse', () => {
@@ -230,15 +233,6 @@ describe('XmlSaxParser', () => {
     });
 
     describe('attributes', () => {
-        function attributesOf(xml: string, option?: ParseOption) {
-            const attributes: unknown[] = [];
-            parse(xml, {
-                startElementNs: (localName, prefix, namespaceUri, namespaces, attrs) => attributes
-                    .push(...attrs),
-            }, option);
-            return attributes;
-        }
-
         it('substitutes entities and character references in values', () => {
             expect(attributesOf('<doc a="A &lt;&gt; &#65;"/>')).to.deep.equal([{
                 localName: 'a', prefix: null, namespaceUri: null, value: 'A <> A',
@@ -317,14 +311,7 @@ describe('XmlSaxParser', () => {
         });
 
         it('decodes character data with a streaming TextDecoder', () => {
-            const decoder = new TextDecoder();
-            let text = '';
-            parse('<doc>šđčćž €😀</doc>', {
-                characters: (data) => {
-                    text += decoder.decode(data, { stream: true });
-                },
-            }, undefined, 1);
-            expect(text).to.equal('šđčćž €😀');
+            expect(textOf('<doc>šđčćž €😀</doc>', undefined, 1)).to.equal('šđčćž €😀');
         });
 
         it('detects the encoding of UTF-16 input from its BOM', () => {
@@ -360,17 +347,6 @@ describe('XmlSaxParser', () => {
     });
 
     describe('entities', () => {
-        function textOf(xml: string, option?: ParseOption, chunkSize?: number): string {
-            const decoder = new TextDecoder();
-            let text = '';
-            parse(xml, {
-                characters: (data) => {
-                    text += decoder.decode(data, { stream: true });
-                },
-            }, option, chunkSize);
-            return text;
-        }
-
         it('substitutes predefined entities and character references', () => {
             expect(textOf('<doc>a&amp;b&lt;c&gt;d&#64;e&#x40;f</doc>')).to.equal('a&b<c>d@e@f');
         });
