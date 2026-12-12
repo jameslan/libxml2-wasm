@@ -2,6 +2,8 @@ import { expect } from 'chai';
 
 import { XmlSaxParser } from '@libxml2-wasm/lib/index.mjs';
 
+import type { XmlSaxHandler } from '@libxml2-wasm/lib/index.mjs';
+
 /**
  * Consumer example: single-pass extraction from a large document.
  *
@@ -44,14 +46,8 @@ class InvoiceExtractor {
 
     private captured: Uint8Array[] | null = null;
 
-    readonly handler = {
-        startElementNs: (
-            localName: string,
-            prefix: string | null,
-            namespaceUri: string | null,
-            namespaces: [prefix: string | null, uri: string][],
-            attributes: { localName: string; value: string }[],
-        ): void => {
+    readonly handler: XmlSaxHandler = {
+        startElementNs: (localName, prefix, namespaceUri, namespaces, attributes) => {
             this.path.push(localName);
             if (this.invoiceDepth === 0) {
                 // the interesting document may be nested in an envelope at any depth
@@ -88,7 +84,7 @@ class InvoiceExtractor {
             }
         },
 
-        endElementNs: (): void => {
+        endElementNs: () => {
             const relative = this.relativePath();
             if (this.captured) {
                 const text = decodeConcatenated(this.captured);
@@ -117,7 +113,7 @@ class InvoiceExtractor {
             this.path.pop();
         },
 
-        characters: (data: Uint8Array): void => {
+        characters: (data) => {
             if (this.captured) {
                 // interesting text: copy it out of the wasm memory
                 this.captured.push(data.slice());
