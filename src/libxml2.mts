@@ -720,8 +720,8 @@ export interface XmlSaxHandler {
 }
 
 /**
- * The JavaScript side of a push parser context.
- * Its owner has to keep it alive for as long as the parser is used.
+ * The JavaScript side of a push parser context,
+ * to be handed to {@link xmlParseChunk} along with it.
  * @internal
  */
 export interface SaxParserContext {
@@ -736,13 +736,13 @@ export interface SaxParserContext {
     reportDtdDefaultedAttrs: boolean;
 }
 
-// Live SAX parser contexts. libxml2 invokes the SAX callbacks with the parser
-// context pointer as their first argument (the SAX user data is left NULL, so
-// ctxt->userData falls back to the context itself), which keys this map.
-// The references are weak: a handler usually refers back to its own parser -
-// that is how stop() is called - so holding one here would root the parser in
-// this module and keep it from ever being garbage collected.
-const saxParsers = new Map<XmlParserCtxtPtr, WeakRef<SaxParserContext>>();
+// The dispatch context of the parser that xmlParseChunk is running for:
+// libxml2 invokes the SAX callbacks from within that call only.
+// It is set for the duration of the call and no longer: a handler usually
+// refers back to its own parser - that is how stop() is called - so holding
+// the context any longer would root the parser in this module and keep it
+// from ever being garbage collected.
+let activeSax: SaxParserContext | undefined;
 
 // Build a SAX callback. All of them share one skeleton: find the dispatch
 // context, suppress events after a failure, and never let a JS exception
@@ -757,7 +757,7 @@ function saxCallback(
     native?: (ctxt: XmlParserCtxtPtr, ...args: number[]) => void,
 ): Pointer {
     const report = (ctxt: XmlParserCtxtPtr, ...args: number[]) => {
-        const context = saxParsers.get(ctxt)?.deref();
+        const context = activeSax;
         /* c8 ignore next 3, defensive: callbacks are suppressed after a failure */
         if (!context || context.failure) {
             return;
@@ -953,7 +953,7 @@ const SAX_KEPT_SLOTS: readonly SaxHandlerSlot[] = [
  * boundary; the DTD is left to libxml2's own callbacks (see SAX_KEPT_SLOTS).
  *
  * @returns the parser context - 0 on failure - and the dispatch context that
- * the caller has to keep alive for as long as the parser is used.
+ * {@link xmlParseChunk} needs.
  * @internal
  */
 export function xmlCreatePushParserCtxt(
@@ -1012,9 +1012,6 @@ export function xmlCreatePushParserCtxt(
     if (handler.onProcessingInstruction) {
         slots[base + SaxHandlerSlot.processingInstruction] = saxProcessingInstruction;
     }
-    if (ctxt) {
-        saxParsers.set(ctxt, new WeakRef(context));
-    }
     return [ctxt, context];
 }
 
@@ -1023,37 +1020,44 @@ export function xmlCreatePushParserCtxt(
  *
  * Rethrows the exception if a SAX callback of the chunk threw one.
  *
+ * @param context The dispatch context that {@link xmlCreatePushParserCtxt}
+ * returned along with `ctxt`
  * @returns the xmlParserErrors code of the parse, 0 on success.
  * @internal
  */
 export function xmlParseChunk(
     ctxt: XmlParserCtxtPtr,
+    context: SaxParserContext,
     chunk: Uint8Array | null,
     terminate: boolean,
 ): number {
     const flag = terminate ? 1 : 0;
+    // a callback may parse with another parser: restore the context of this one
+    const outer = activeSax;
+    activeSax = context;
     let ret;
-    if (chunk) {
-        ret = withCString(chunk, (buf, len) => libxml2._xmlParseChunk(ctxt, buf, len, flag));
-    } else {
-        ret = libxml2._xmlParseChunk(ctxt, 0, 0, flag);
+    try {
+        if (chunk) {
+            ret = withCString(chunk, (buf, len) => libxml2._xmlParseChunk(ctxt, buf, len, flag));
+        } else {
+            ret = libxml2._xmlParseChunk(ctxt, 0, 0, flag);
+        }
+    } finally {
+        activeSax = outer;
     }
-    const parser = saxParsers.get(ctxt)?.deref();
-    if (parser?.failure) {
-        const { error: err } = parser.failure;
-        delete parser.failure;
+    if (context.failure) {
+        const { error: err } = context.failure;
+        delete context.failure;
         throw err;
     }
     return ret;
 }
 
 /**
- * Free a push parser context created by {@link xmlCreatePushParserCtxt}
- * and its callback dispatch entry.
+ * Free a push parser context created by {@link xmlCreatePushParserCtxt}.
  * @internal
  */
 export function xmlFreeSaxParserCtxt(ctxt: XmlParserCtxtPtr): void {
-    saxParsers.delete(ctxt);
     // The document that libxml2's startDocument callback created to hold the
     // DTD belongs to the caller, as the result of a tree building parse does:
     // xmlFreeParserCtxt doesn't free it. xmlCtxtGetDocument detaches it from

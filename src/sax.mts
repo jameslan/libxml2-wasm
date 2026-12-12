@@ -120,10 +120,8 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
      * leave libxml2 parsing corrupted or freed state. */
     private parsing = false;
 
-    /** The callback dispatch context. libxml2.mts holds it weakly, so that a
-     * handler referring back to its own parser doesn't keep the parser alive;
-     * this reference owns it, for as long as the parser is reachable. */
-    private saxContext?: SaxParserContext;
+    /** The callback dispatch context, handed to libxml2.mts with each chunk. */
+    private saxContext!: SaxParserContext;
 
     /**
      * Release the parser.
@@ -351,7 +349,7 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
     private parseChunk(chunk: Uint8Array | null, terminate: boolean): number {
         this.parsing = true;
         try {
-            return xmlParseChunk(this._ptr, chunk, terminate);
+            return xmlParseChunk(this._ptr, this.saxContext, chunk, terminate);
         } catch (err) {
             // a handler callback threw (the trampoline already stopped the
             // parser) or marshalling the chunk failed; make sure the native
