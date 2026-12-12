@@ -56,7 +56,7 @@ export default defineConfig([
         rules: {
             '@stylistic/indent': ['error', 4],
             'no-underscore-dangle': 'off',
-            'no-bitwise': ['error', { allow: ['<<', '&', '|=', '|'] }],
+            'no-bitwise': ['error', { allow: ['<<', '&', '|=', '|', '~'] }],
             'max-classes-per-file': 'off',
             'n/no-sync': 'off',
             '@typescript-eslint/no-use-before-define': 'off',

@@ -180,10 +180,9 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
             context.reportDtdDefaultedAttrs = (optionBits & ParseOption.XML_PARSE_DTDATTR) !== 0;
             // xmlCtxtSetOptions returns the option bits it doesn't support.
             // XML_PARSE_SKIP_IDS is reported unknown but nonetheless applied
-            // (through ctxt->loadsubset); the subtraction clears its bit
-            // before the check.
+            // (through ctxt->loadsubset), so it is masked out before the check.
             const rejected = xmlCtxtSetOptions(ctxt, optionBits);
-            const unsupported = rejected - (rejected & ParseOption.XML_PARSE_SKIP_IDS);
+            const unsupported = rejected & ~ParseOption.XML_PARSE_SKIP_IDS;
             if (unsupported !== 0) {
                 throw new XmlError(`Unsupported parser options: 0x${unsupported.toString(16)}`);
             }
