@@ -725,15 +725,15 @@ export interface XmlSaxHandler {
  * @internal
  */
 export interface SaxParserContext {
-    handler: XmlSaxHandler;
+    readonly handler: XmlSaxHandler;
     // A value thrown by a handler callback, to be rethrown after xmlParseChunk returns
     failure?: { error: unknown };
-    // Whether XML_PARSE_DTDATTR was set at creation: libxml2 always appends
+    // Whether XML_PARSE_DTDATTR is set: libxml2 always appends
     // DTD-defaulted attributes to the end of startElementNs's attribute
     // array, counted separately in nb_defaulted, and expects the consumer
     // to trim them when the option is off, the same way its own tree-building
     // SAX2 callback does.
-    reportDtdDefaultedAttrs: boolean;
+    readonly reportDtdDefaultedAttrs: boolean;
 }
 
 // The dispatch context of the parser that xmlParseChunk is running for:
@@ -952,6 +952,7 @@ const SAX_KEPT_SLOTS: readonly SaxHandlerSlot[] = [
  * with a JavaScript callback, so skipped events never cross the WebAssembly
  * boundary; the DTD is left to libxml2's own callbacks (see SAX_KEPT_SLOTS).
  *
+ * @param reportDtdDefaultedAttrs Whether XML_PARSE_DTDATTR is going to be set
  * @returns the parser context - 0 on failure - and the dispatch context that
  * {@link xmlParseChunk} needs.
  * @internal
@@ -959,8 +960,9 @@ const SAX_KEPT_SLOTS: readonly SaxHandlerSlot[] = [
 export function xmlCreatePushParserCtxt(
     handler: XmlSaxHandler,
     filename: string | null,
+    reportDtdDefaultedAttrs: boolean,
 ): [XmlParserCtxtPtr, SaxParserContext] {
-    const context: SaxParserContext = { handler, reportDtdDefaultedAttrs: false };
+    const context: SaxParserContext = { handler, reportDtdDefaultedAttrs };
     // Created without a handler, the context gets libxml2's own SAX2 one.
     // The user data is left NULL as well: libxml2's callbacks expect it to be
     // the context itself, which is what it then defaults to.

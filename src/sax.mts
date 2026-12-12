@@ -168,19 +168,22 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
                 'Setting an encoding is not supported, the parser detects it from the document',
             );
         }
-        if (options.option && (options.option & ParseOption.XML_PARSE_DTDVALID) !== 0) {
+        const optionBits = options.option ?? ParseOption.XML_PARSE_DEFAULT;
+        if ((optionBits & ParseOption.XML_PARSE_DTDVALID) !== 0) {
             throw new XmlError(
                 'DTD validation is not supported, it needs the document tree',
             );
         }
-        const [ctxt, context] = xmlCreatePushParserCtxt(handler, options.url ?? null);
+        const [ctxt, context] = xmlCreatePushParserCtxt(
+            handler,
+            options.url ?? null,
+            (optionBits & ParseOption.XML_PARSE_DTDATTR) !== 0,
+        );
         /* c8 ignore next 3, defensive: the context creation fails only when out of memory */
         if (!ctxt) {
             throw new XmlError('Failed to create the parser context');
         }
         try {
-            const optionBits = options.option ?? ParseOption.XML_PARSE_DEFAULT;
-            context.reportDtdDefaultedAttrs = (optionBits & ParseOption.XML_PARSE_DTDATTR) !== 0;
             // xmlCtxtSetOptions returns the option bits it doesn't support.
             // XML_PARSE_SKIP_IDS is reported unknown but nonetheless applied
             // (through ctxt->loadsubset), so it is masked out before the check.
