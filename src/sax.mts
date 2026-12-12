@@ -65,7 +65,7 @@ function isUint8Array(chunk: unknown): chunk is Uint8Array {
  * (`&#xA9;` …) and entities declared in the internal DTD subset -
  * are substituted in element content, and their replacement text is
  * reported through the regular callbacks:
- * {@link XmlSaxHandler#characters} for character data,
+ * {@link XmlSaxHandler#onCharacters} for character data,
  * and the element callbacks for any markup it contains.
  * In attribute values, references to DTD-declared entities are passed
  * through literally unless {@link ParseOption.XML_PARSE_NOENT} is set -
@@ -85,9 +85,9 @@ function isUint8Array(chunk: unknown): chunk is Uint8Array {
  * let title = '';
  * let inTitle = false;
  * using parser = XmlSaxParser.create({
- *     startElementNs(localName) { inTitle = localName === 'title'; },
- *     endElementNs() { inTitle = false; },
- *     characters(data) {
+ *     onStartElement(localName) { inTitle = localName === 'title'; },
+ *     onEndElement() { inTitle = false; },
+ *     onCharacters(data) {
  *         if (inTitle) title += decoder.decode(data, { stream: true });
  *     },
  * });
@@ -274,7 +274,7 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
     /**
      * Terminate parsing, processing any pending data.
      *
-     * {@link XmlSaxHandler#endDocument} is invoked before this method returns,
+     * {@link XmlSaxHandler#onEndDocument} is invoked before this method returns,
      * for a truncated or otherwise malformed document as well as for a
      * complete one: it marks the end of the events, not a successful parse.
      * Only this method returning without throwing does.
@@ -289,7 +289,7 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
         this.ensureAcceptingInput();
         const err = this.parseChunk(null, true);
         this._terminated = true;
-        // a stop() - issued by the endDocument callback of this very call -
+        // a stop() - issued by the onEndDocument callback of this very call -
         // discards the error code of the call it aborted, but not
         // error-level diagnostics collected before it: returning cleanly
         // still has to mean the consumed input was well-formed

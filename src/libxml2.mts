@@ -564,7 +564,7 @@ export function xmlCleanupInputProvider(): void {
 }
 
 /**
- * An attribute of an element, reported by {@link XmlSaxHandler#startElementNs}.
+ * An attribute of an element, reported by {@link XmlSaxHandler#onStartElement}.
  *
  * @see {@link XmlSaxHandler}
  */
@@ -612,6 +612,12 @@ export interface XmlSaxAttribute {
  * Note that libxml2 delivers all names and character data in UTF-8,
  * regardless of the encoding of the input document.
  *
+ * The callbacks correspond to the fields of libxml2's `xmlSAXHandler`
+ * of the same name without the `on` prefix, except for
+ * {@link onStartElement} and {@link onEndElement}, which correspond to
+ * `startElementNs` and `endElementNs`, and {@link onCdata}, which
+ * corresponds to `cdataBlock`.
+ *
  * @see {@link XmlSaxParser}
  */
 export interface XmlSaxHandler {
@@ -619,13 +625,13 @@ export interface XmlSaxHandler {
      * Called when the parser starts processing the document,
      * before any other callback.
      */
-    startDocument?: () => void;
+    onStartDocument?: () => void;
 
     /**
      * Called at the end of the document,
      * when {@link XmlSaxParser#finish} processed the last pending events.
      */
-    endDocument?: () => void;
+    onEndDocument?: () => void;
 
     /**
      * Called after a start tag, with its namespace information.
@@ -639,7 +645,7 @@ export interface XmlSaxHandler {
      * declared in the internal DTD subset are included only when
      * {@link ParseOption.XML_PARSE_DTDATTR} was set on the parser
      */
-    startElementNs?: (
+    onStartElement?: (
         localName: string,
         prefix: string | null,
         namespaceUri: string | null,
@@ -654,7 +660,7 @@ export interface XmlSaxHandler {
      * @param prefix The namespace prefix of the element, or `null` if it has none
      * @param namespaceUri The namespace URI of the element, or `null` if it has none
      */
-    endElementNs?: (
+    onEndElement?: (
         localName: string,
         prefix: string | null,
         namespaceUri: string | null,
@@ -680,28 +686,28 @@ export interface XmlSaxHandler {
      *
      * @param data UTF-8 encoded character data, valid only during the callback
      */
-    characters?: (data: Uint8Array) => void;
+    onCharacters?: (data: Uint8Array) => void;
 
     /**
      * Called with the content of a CDATA section.
      *
      * If this callback is not set, CDATA content is reported through
-     * {@link characters} instead.
+     * {@link onCharacters} instead.
      *
      * `data` is subject to the same validity and splitting rules as
-     * {@link characters}.
+     * {@link onCharacters}.
      *
      * @param data UTF-8 encoded content of the CDATA section,
      * valid only during the callback
      */
-    cdataBlock?: (data: Uint8Array) => void;
+    onCdata?: (data: Uint8Array) => void;
 
     /**
      * Called after a comment.
      *
      * @param text The content of the comment
      */
-    comment?: (text: string) => void;
+    onComment?: (text: string) => void;
 
     /**
      * Called after a processing instruction.
@@ -710,7 +716,7 @@ export interface XmlSaxHandler {
      * @param data The data of the processing instruction,
      * or `null` if it has none
      */
-    processingInstruction?: (target: string, data: string | null) => void;
+    onProcessingInstruction?: (target: string, data: string | null) => void;
 }
 
 /**
@@ -763,11 +769,11 @@ function saxCallback(
 }
 
 const saxStartDocument = saxCallback('vi', (context) => {
-    context.handler.startDocument?.();
+    context.handler.onStartDocument?.();
 });
 
 const saxEndDocument = saxCallback('vi', (context) => {
-    context.handler.endDocument?.();
+    context.handler.onEndDocument?.();
 });
 
 const saxStartElementNs = saxCallback('viiiiiiiii', (
@@ -783,7 +789,7 @@ const saxStartElementNs = saxCallback('viiiiiiiii', (
 ) => {
     // the C callback stays installed when the JS one is removed mid-parse;
     // skip the marshalling below too, not just the invocation
-    if (!context.handler.startElementNs) {
+    if (!context.handler.onStartElement) {
         return;
     }
     // pointers are 4-byte aligned and fit in HEAP32:
@@ -817,7 +823,7 @@ const saxStartElementNs = saxCallback('viiiiiiiii', (
             value: valueEnd > value ? libxml2.UTF8ToString(value, valueEnd - value) : '',
         });
     }
-    context.handler.startElementNs(
+    context.handler.onStartElement(
         libxml2.UTF8ToString(localName),
         nullableUTF8ToString(prefix),
         nullableUTF8ToString(uri),
@@ -827,7 +833,7 @@ const saxStartElementNs = saxCallback('viiiiiiiii', (
 });
 
 const saxEndElementNs = saxCallback('viiii', (context, localName, prefix, uri) => {
-    context.handler.endElementNs?.(
+    context.handler.onEndElement?.(
         libxml2.UTF8ToString(localName),
         nullableUTF8ToString(prefix),
         nullableUTF8ToString(uri),
@@ -835,19 +841,19 @@ const saxEndElementNs = saxCallback('viiii', (context, localName, prefix, uri) =
 });
 
 const saxCharacters = saxCallback('viii', (context, ch, len) => {
-    context.handler.characters?.(libxml2.HEAPU8.subarray(ch, ch + len));
+    context.handler.onCharacters?.(libxml2.HEAPU8.subarray(ch, ch + len));
 });
 
 const saxCdataBlock = saxCallback('viii', (context, ch, len) => {
-    context.handler.cdataBlock?.(libxml2.HEAPU8.subarray(ch, ch + len));
+    context.handler.onCdata?.(libxml2.HEAPU8.subarray(ch, ch + len));
 });
 
 const saxComment = saxCallback('vii', (context, text) => {
-    context.handler.comment?.(libxml2.UTF8ToString(text));
+    context.handler.onComment?.(libxml2.UTF8ToString(text));
 });
 
 const saxProcessingInstruction = saxCallback('viii', (context, target, data) => {
-    context.handler.processingInstruction?.(
+    context.handler.onProcessingInstruction?.(
         libxml2.UTF8ToString(target),
         nullableUTF8ToString(data),
     );
@@ -916,19 +922,19 @@ export function xmlCreatePushParserCtxt(
     const base = sax / 4;
     const slots = libxml2.HEAP32;
     slots.fill(0, base, base + SAX_HANDLER_SLOT_COUNT);
-    if (handler.startDocument) {
+    if (handler.onStartDocument) {
         slots[base + SaxHandlerSlot.startDocument] = saxStartDocument;
     }
-    if (handler.endDocument) {
+    if (handler.onEndDocument) {
         slots[base + SaxHandlerSlot.endDocument] = saxEndDocument;
     }
-    if (handler.startElementNs) {
+    if (handler.onStartElement) {
         slots[base + SaxHandlerSlot.startElementNs] = saxStartElementNs;
     }
-    if (handler.endElementNs) {
+    if (handler.onEndElement) {
         slots[base + SaxHandlerSlot.endElementNs] = saxEndElementNs;
     }
-    if (handler.characters) {
+    if (handler.onCharacters) {
         slots[base + SaxHandlerSlot.characters] = saxCharacters;
         // Deliver whitespace-only character data through the same callback;
         // per the xmlSAXHandler docs, ignorableWhitespace should always be set
@@ -936,13 +942,13 @@ export function xmlCreatePushParserCtxt(
         // detect "ignorable" whitespace, which is unreliable in push mode.
         slots[base + SaxHandlerSlot.ignorableWhitespace] = saxCharacters;
     }
-    if (handler.cdataBlock) {
+    if (handler.onCdata) {
         slots[base + SaxHandlerSlot.cdataBlock] = saxCdataBlock;
     }
-    if (handler.comment) {
+    if (handler.onComment) {
         slots[base + SaxHandlerSlot.comment] = saxComment;
     }
-    if (handler.processingInstruction) {
+    if (handler.onProcessingInstruction) {
         slots[base + SaxHandlerSlot.processingInstruction] = saxProcessingInstruction;
     }
     slots[base + SaxHandlerSlot.initialized] = XML_SAX2_MAGIC;

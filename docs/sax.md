@@ -19,9 +19,9 @@ const decoder = new TextDecoder();
 let inTitle = false;
 let title = '';
 using parser = XmlSaxParser.create({
-    startElementNs(localName) { inTitle = localName === 'title'; },
-    endElementNs() { inTitle = false; },
-    characters(data) {
+    onStartElement(localName) { inTitle = localName === 'title'; },
+    onEndElement() { inTitle = false; },
+    onCharacters(data) {
         if (inTitle) title += decoder.decode(data, { stream: true });
     },
 });
@@ -58,15 +58,15 @@ The parser detects the encoding of the document itself, from its BOM or XML decl
 and always delivers UTF-8 data to the callbacks.
 
 Call {@link libxml2-wasm!XmlSaxParser.finish | `finish`} after the last chunk;
-it processes pending data, invokes `endDocument`,
+it processes pending data, invokes `onEndDocument`,
 and reports the errors an incomplete document would otherwise hide.
-`endDocument` is delivered for a truncated document too, right before the error is thrown,
+`onEndDocument` is delivered for a truncated document too, right before the error is thrown,
 so it marks the end of the events rather than a successful parse -
 only `finish` returning without throwing does.
 
 # Character Data
 
-The `characters` and `cdataBlock` callbacks receive their data as a `Uint8Array` of UTF-8 bytes.
+The `onCharacters` and `onCdata` callbacks receive their data as a `Uint8Array` of UTF-8 bytes.
 The array is a view into the WebAssembly memory and is **valid only during the callback** -
 and only until the WebAssembly memory grows:
 calling into any API of this library, even on another document or parser,
@@ -82,7 +82,7 @@ Decode the concatenated bytes, or use a streaming `TextDecoder`:
 const decoder = new TextDecoder();
 let text = '';
 const parser = XmlSaxParser.create({
-    characters(data) { text += decoder.decode(data, { stream: true }); },
+    onCharacters(data) { text += decoder.decode(data, { stream: true }); },
 });
 ```
 
@@ -98,7 +98,7 @@ are small, so they are delivered as JavaScript strings.
 Predefined entities (`&amp;` …), character references (`&#xA9;` …) and
 entities declared in the internal DTD subset are substituted in element content,
 and their replacement text is reported through the regular callbacks:
-`characters` for character data and,
+`onCharacters` for character data and,
 should the entity contain markup, the element callbacks for that markup.
 
 External entities follow libxml2's usual rules, shared with DOM parsing:
@@ -143,7 +143,7 @@ error, so error-level diagnostics collected up to that point are only available 
 
 # Parser Options and Large Content
 
-Plain character data is streamed through `characters` incrementally,
+Plain character data is streamed through `onCharacters` incrementally,
 so a text node of any size can be processed without special options.
 However, libxml2 buffers a few constructs completely before reporting them -
 CDATA sections in particular - and limits them to 10MB.
@@ -158,7 +158,7 @@ const parser = XmlSaxParser.create(handler, { option: ParseOption.XML_PARSE_HUGE
 {@link libxml2-wasm!ParseOption.XML_PARSE_DTDVALID | `XML_PARSE_DTDVALID`} is rejected by
 `create`: libxml2 validates against the document tree, which this parser deliberately does not
 build, so the option would silently accept invalid documents.
-Default attributes declared in the internal DTD subset are added to `startElementNs`'s
+Default attributes declared in the internal DTD subset are added to `onStartElement`'s
 `attributes` array only when
 {@link libxml2-wasm!ParseOption.XML_PARSE_DTDATTR | `XML_PARSE_DTDATTR`} is set,
 matching DOM parsing; otherwise they are omitted.

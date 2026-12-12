@@ -237,7 +237,7 @@ describe('XmlSaxParser cross-realm input', () => {
         expect(foreign).to.not.be.an.instanceOf(Uint8Array);
         const names: string[] = [];
         using parser = XmlSaxParser.create({
-            startElementNs: (localName) => names.push(localName),
+            onStartElement: (localName) => names.push(localName),
         });
         parser.push(foreign);
         parser.finish();

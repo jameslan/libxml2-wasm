@@ -42,7 +42,7 @@ describe('XmlSaxParser memory', () => {
     it('releases everything of a stopped parse', () => {
         expect(retained(() => {
             using parser = XmlSaxParser.create({
-                startElementNs: (localName) => {
+                onStartElement: (localName) => {
                     if (localName === 'a') {
                         parser.stop();
                     }

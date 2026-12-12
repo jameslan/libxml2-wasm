@@ -9,7 +9,7 @@ import type { XmlSaxHandler } from '@libxml2-wasm/lib/index.mjs';
  *
  * This spec doubles as documentation of the intended usage pattern of
  * {@link XmlSaxParser}: a small, application-side extractor tracks its
- * position with startElementNs/endElementNs, decodes only the character
+ * position with onStartElement/onEndElement, decodes only the character
  * data it is interested in, and skips a giant embedded text node by
  * looking at `data.length` alone - keeping peak memory flat regardless
  * of the document size. Nothing in this file ships with the library.
@@ -47,7 +47,7 @@ class InvoiceExtractor {
     private captured: Uint8Array[] | null = null;
 
     readonly handler: XmlSaxHandler = {
-        startElementNs: (localName, prefix, namespaceUri, namespaces, attributes) => {
+        onStartElement: (localName, prefix, namespaceUri, namespaces, attributes) => {
             this.path.push(localName);
             if (this.invoiceDepth === 0) {
                 // the interesting document may be nested in an envelope at any depth
@@ -84,7 +84,7 @@ class InvoiceExtractor {
             }
         },
 
-        endElementNs: () => {
+        onEndElement: () => {
             const relative = this.relativePath();
             if (this.captured) {
                 const text = decodeConcatenated(this.captured);
@@ -113,7 +113,7 @@ class InvoiceExtractor {
             this.path.pop();
         },
 
-        characters: (data) => {
+        onCharacters: (data) => {
             if (this.captured) {
                 // interesting text: copy it out of the wasm memory
                 this.captured.push(data.slice());

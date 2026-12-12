@@ -17,16 +17,16 @@ type SaxEvent = [name: string, ...args: unknown[]];
 function recordingHandler(events: SaxEvent[]): XmlSaxHandler {
     const decoder = new TextDecoder();
     return {
-        startDocument: () => events.push(['startDocument']),
-        endDocument: () => events.push(['endDocument']),
-        startElementNs: (localName, prefix, namespaceUri, namespaces, attributes) => events
+        onStartDocument: () => events.push(['startDocument']),
+        onEndDocument: () => events.push(['endDocument']),
+        onStartElement: (localName, prefix, namespaceUri, namespaces, attributes) => events
             .push(['startElementNs', localName, prefix, namespaceUri, namespaces, attributes]),
-        endElementNs: (localName, prefix, namespaceUri) => events
+        onEndElement: (localName, prefix, namespaceUri) => events
             .push(['endElementNs', localName, prefix, namespaceUri]),
-        characters: (data) => events.push(['characters', decoder.decode(data)]),
-        cdataBlock: (data) => events.push(['cdataBlock', decoder.decode(data)]),
-        comment: (text) => events.push(['comment', text]),
-        processingInstruction: (target, data) => events
+        onCharacters: (data) => events.push(['characters', decoder.decode(data)]),
+        onCdata: (data) => events.push(['cdataBlock', decoder.decode(data)]),
+        onComment: (text) => events.push(['comment', text]),
+        onProcessingInstruction: (target, data) => events
             .push(['processingInstruction', target, data]),
     };
 }
@@ -54,7 +54,7 @@ function textOf(
     const decoder = new TextDecoder();
     let text = '';
     parse(xml, {
-        characters: (data) => {
+        onCharacters: (data) => {
             text += decoder.decode(data, { stream: true });
         },
     }, option, chunkSize);
@@ -64,7 +64,7 @@ function textOf(
 function attributesOf(xml: string, option?: ParseOption) {
     const attributes: unknown[] = [];
     parse(xml, {
-        startElementNs: (localName, prefix, namespaceUri, namespaces, attrs) => attributes
+        onStartElement: (localName, prefix, namespaceUri, namespaces, attrs) => attributes
             .push(...attrs),
     }, option);
     return attributes;
@@ -174,22 +174,22 @@ describe('XmlSaxParser', () => {
             ]);
         });
 
-        it('reports CDATA sections through cdataBlock', () => {
+        it('reports CDATA sections through onCdata', () => {
             const events: SaxEvent[] = [];
             parse('<doc><![CDATA[raw <>&]]></doc>', recordingHandler(events));
             expect(events).to.deep.include(['cdataBlock', 'raw <>&']);
         });
 
-        it('reports CDATA sections through characters when cdataBlock is not set', () => {
+        it('reports CDATA sections through onCharacters when onCdata is not set', () => {
             expect(textOf('<doc><![CDATA[raw <>&]]></doc>')).to.equal('raw <>&');
         });
 
-        it('stops reporting startElementNs when it is removed mid-parse', () => {
+        it('stops reporting onStartElement when it is removed mid-parse', () => {
             const names: string[] = [];
             const handler: XmlSaxHandler = {
-                startElementNs: (localName) => {
+                onStartElement: (localName) => {
                     names.push(localName);
-                    delete handler.startElementNs;
+                    delete handler.onStartElement;
                 },
             };
             using parser = XmlSaxParser.create(handler);
@@ -285,10 +285,10 @@ describe('XmlSaxParser', () => {
             let bytes = new Uint8Array(0);
             parse('<doc łđ="češće">A&amp;š&#x1F600;<!--čob--></doc>', {
                 ...recordingHandler(events),
-                // splits between characters callbacks are not guaranteed to
+                // splits between onCharacters callbacks are not guaranteed to
                 // fall on UTF-8 character boundaries: collect raw bytes and
                 // decode once at the end
-                characters: (data) => {
+                onCharacters: (data) => {
                     const grown = new Uint8Array(bytes.length + data.length);
                     grown.set(bytes);
                     grown.set(data, bytes.length);
@@ -329,11 +329,11 @@ describe('XmlSaxParser', () => {
             let attributes: unknown[] = [];
             let text = '';
             parse(bytes, {
-                startElementNs: (localName, prefix, namespaceUri, namespaces, attrs) => {
+                onStartElement: (localName, prefix, namespaceUri, namespaces, attrs) => {
                     names.push(localName);
                     attributes = attrs;
                 },
-                characters: (data) => {
+                onCharacters: (data) => {
                     text += decoder.decode(data, { stream: true });
                 },
             }, undefined, 3);
@@ -396,7 +396,7 @@ describe('XmlSaxParser', () => {
         it('streams a text node larger than 10MB without XML_PARSE_HUGE', () => {
             let length = 0;
             using parser = XmlSaxParser.create({
-                characters: (data) => {
+                onCharacters: (data) => {
                     length += data.length;
                 },
             });
@@ -416,7 +416,7 @@ describe('XmlSaxParser', () => {
             let length = 0;
             using parser = XmlSaxParser.create(
                 {
-                    cdataBlock: (data) => {
+                    onCdata: (data) => {
                         length += data.length;
                     },
                 },
@@ -466,7 +466,7 @@ describe('XmlSaxParser', () => {
             // events are still delivered, and finish() fails like DOM parsing does
             const names: string[] = [];
             using parser = XmlSaxParser.create({
-                startElementNs: (localName) => {
+                onStartElement: (localName) => {
                     names.push(localName);
                 },
             });
@@ -524,7 +524,7 @@ describe('XmlSaxParser', () => {
         it('stops the parse from within a callback without error', () => {
             const names: string[] = [];
             using parser = XmlSaxParser.create({
-                startElementNs: (localName) => {
+                onStartElement: (localName) => {
                     names.push(localName);
                     if (names.length === 2) {
                         parser.stop();
@@ -551,7 +551,7 @@ describe('XmlSaxParser', () => {
         it('lets a feeding loop end on the terminated flag', () => {
             const names: string[] = [];
             using parser = XmlSaxParser.create({
-                startElementNs: (localName) => {
+                onStartElement: (localName) => {
                     names.push(localName);
                     if (localName === 'b') {
                         parser.stop();
@@ -577,9 +577,9 @@ describe('XmlSaxParser', () => {
             parser.stop();
         });
 
-        it('lets finish return cleanly when stopped from endDocument', () => {
+        it('lets finish return cleanly when stopped from onEndDocument', () => {
             using parser = XmlSaxParser.create({
-                endDocument: () => parser.stop(),
+                onEndDocument: () => parser.stop(),
             });
             parser.push(encoder.encode('<doc/>'));
             parser.finish();
@@ -589,7 +589,7 @@ describe('XmlSaxParser', () => {
             // stop() discards the error code of the call it aborts, but a
             // clean finish() return still has to mean well-formed input
             using parser = XmlSaxParser.create({
-                endDocument: () => parser.stop(),
+                onEndDocument: () => parser.stop(),
             });
             parser.push(encoder.encode('<doc><p:child/></doc>'));
             expect(() => parser.finish()).to.throw(
@@ -602,7 +602,7 @@ describe('XmlSaxParser', () => {
             // finish() can no longer be called after stop(), so it is the
             // only way left to see a diagnostic collected before stopping
             using parser = XmlSaxParser.create({
-                startElementNs: (localName) => {
+                onStartElement: (localName) => {
                     if (localName === 'child') {
                         parser.stop();
                     }
@@ -630,7 +630,7 @@ describe('XmlSaxParser', () => {
     describe('re-entrancy', () => {
         it('rejects push from within a callback', () => {
             const parser = XmlSaxParser.create({
-                startElementNs: () => parser.push(encoder.encode('<nested/>')),
+                onStartElement: () => parser.push(encoder.encode('<nested/>')),
             });
             expect(() => parser.push(encoder.encode('<doc><child/></doc>'))).to.throw(
                 XmlError,
@@ -641,7 +641,7 @@ describe('XmlSaxParser', () => {
 
         it('rejects finish from within a callback', () => {
             const parser = XmlSaxParser.create({
-                endDocument: () => parser.finish(),
+                onEndDocument: () => parser.finish(),
             });
             parser.push(encoder.encode('<doc/>'));
             expect(() => parser.finish()).to.throw(
@@ -654,7 +654,7 @@ describe('XmlSaxParser', () => {
         it('rejects dispose from within a callback', () => {
             // freeing the context here would leave libxml2 parsing on freed memory
             const parser = XmlSaxParser.create({
-                characters: () => parser.dispose(),
+                onCharacters: () => parser.dispose(),
             });
             expect(() => parser.push(encoder.encode('<doc>text</doc>'))).to.throw(
                 XmlError,
@@ -671,7 +671,7 @@ describe('XmlSaxParser', () => {
         it('reports being inside a callback rather than being stopped', () => {
             // both conditions hold here; the re-entrancy is the useful diagnostic
             using parser = XmlSaxParser.create({
-                startElementNs: () => {
+                onStartElement: () => {
                     parser.stop();
                     expect(() => parser.push(encoder.encode('x'))).to.throw(
                         XmlError,
@@ -690,8 +690,8 @@ describe('XmlSaxParser', () => {
             const handler = recordingHandler(outer);
             using parser = XmlSaxParser.create({
                 ...handler,
-                startElementNs: (...args) => {
-                    handler.startElementNs!(...args);
+                onStartElement: (...args) => {
+                    handler.onStartElement!(...args);
                     nested.push(encoder.encode('<nested/>'));
                 },
             });
@@ -715,7 +715,7 @@ describe('XmlSaxParser', () => {
         it('accepts the parser again once the callback has returned', () => {
             const names: string[] = [];
             using parser = XmlSaxParser.create({
-                startElementNs: (localName) => {
+                onStartElement: (localName) => {
                     names.push(localName);
                     expect(() => parser.push(encoder.encode('x'))).to.throw(
                         XmlError,
@@ -738,7 +738,7 @@ describe('XmlSaxParser', () => {
             try {
                 {
                     const parser: XmlSaxParser = XmlSaxParser.create({
-                        startElementNs: () => parser.stop(),
+                        onStartElement: () => parser.stop(),
                     });
                     parser.push(encoder.encode('<doc><child/></doc>'));
                 }
@@ -765,7 +765,7 @@ describe('XmlSaxParser', () => {
             const failure = new Error('boom');
             const names: string[] = [];
             using parser = XmlSaxParser.create({
-                startElementNs: (localName) => {
+                onStartElement: (localName) => {
                     names.push(localName);
                     if (localName === 'b') {
                         throw failure;
@@ -784,7 +784,7 @@ describe('XmlSaxParser', () => {
         it('rethrows the exception from finish', () => {
             const failure = new Error('boom');
             using parser = XmlSaxParser.create({
-                endDocument: () => {
+                onEndDocument: () => {
                     throw failure;
                 },
             });
