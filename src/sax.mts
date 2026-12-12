@@ -111,10 +111,6 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
      * or parsing failed. */
     private _terminated = false;
 
-    /** Parsing was ended deliberately with stop(); implies terminated,
-     * and makes the error code of the aborted parse call ignorable. */
-    private _stopped = false;
-
     /** libxml2 is inside xmlParseChunk, so its frames are live and a handler
      * callback may be running; re-entering or freeing the parser now would
      * leave libxml2 parsing corrupted or freed state. */
@@ -224,9 +220,6 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
      * the diagnostics are released with it, so read them before.
      */
     get warnings(): ErrorDetail[] {
-        if (this._ptr === 0) {
-            throw new XmlError('The parser is disposed');
-        }
         return this.details.filter((d) => d.level < XML_ERR_ERROR);
     }
 
@@ -243,9 +236,6 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
      * the diagnostics are released with it, so read them before.
      */
     get errors(): ErrorDetail[] {
-        if (this._ptr === 0) {
-            throw new XmlError('The parser is disposed');
-        }
         return this.details.filter((d) => d.level >= XML_ERR_ERROR);
     }
 
@@ -271,9 +261,9 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
         }
         this.ensureAcceptingInput();
         const err = this.parseChunk(chunk, false);
-        if (err !== 0 && !this._stopped) {
+        if (err !== 0) {
             this._terminated = true;
-            this.throwParseError();
+            throw buildParseError(this.details);
         }
     }
 
@@ -299,9 +289,8 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
         // discards the error code of the call it aborted, but not
         // error-level diagnostics collected before it: returning cleanly
         // still has to mean the consumed input was well-formed
-        if ((err !== 0 && !this._stopped)
-            || this.details.some((d) => d.level >= XML_ERR_ERROR)) {
-            this.throwParseError();
+        if (err !== 0 || this.errors.length > 0) {
+            throw buildParseError(this.details);
         }
     }
 
@@ -321,24 +310,28 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
      * Has no effect if parsing is already terminated.
      */
     stop(): void {
-        if (this._ptr === 0 || this._terminated) {
+        if (this.terminated) {
             return;
         }
         xmlStopParser(this._ptr);
-        this._stopped = true;
         this._terminated = true;
     }
 
     private get details(): ErrorDetail[] {
+        this.ensureNotDisposed();
         const errIndex = errorIndices.get(this._ptr);
         /* c8 ignore next, defensive: a live context always has its error storage */
         return errIndex === undefined ? [] : error.storage.get(errIndex);
     }
 
-    private ensureAcceptingInput(): void {
+    private ensureNotDisposed(): void {
         if (this._ptr === 0) {
             throw new XmlError('The parser is disposed');
         }
+    }
+
+    private ensureAcceptingInput(): void {
+        this.ensureNotDisposed();
         // before the terminated check: after stop() both hold, and being
         // inside a callback is then the more useful diagnostic
         if (this.parsing) {
@@ -352,7 +345,10 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
     private parseChunk(chunk: Uint8Array | null, terminate: boolean): number {
         this.parsing = true;
         try {
-            return xmlParseChunk(this._ptr, this.saxContext, chunk, terminate);
+            const err = xmlParseChunk(this._ptr, this.saxContext, chunk, terminate);
+            // terminated by now, the call was aborted by a stop() from one of
+            // its callbacks: libxml2 reports that as an error, which it isn't
+            return this._terminated ? 0 : err;
         } catch (err) {
             // a handler callback threw (the trampoline already stopped the
             // parser) or marshalling the chunk failed; make sure the native
@@ -364,9 +360,5 @@ export class XmlSaxParser extends XmlDisposable<XmlSaxParser> {
         } finally {
             this.parsing = false;
         }
-    }
-
-    private throwParseError(): never {
-        throw buildParseError(this.details);
     }
 }
