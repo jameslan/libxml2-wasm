@@ -5,9 +5,13 @@ _xmlAddNextSibling
 _xmlAddPrevSibling
 _xmlC14NExecute
 _xmlCleanupInputCallbacks
+_xmlCreatePushParserCtxt
+_xmlCtxtGetDocument
+_xmlCtxtGetSaxHandler
 _xmlCtxtParseDtd
 _xmlCtxtReadMemory
 _xmlCtxtSetErrorHandler
+_xmlCtxtSetOptions
 _xmlCtxtValidateDtd
 _xmlDocGetRootElement
 _xmlDocSetRootElement
@@ -35,6 +39,7 @@ _xmlNodeGetContent
 _xmlNodeSetContentLen
 _xmlOutputBufferClose
 _xmlOutputBufferCreateIO
+_xmlParseChunk
 _xmlRegisterInputCallbacks
 _xmlRelaxNGFree
 _xmlRelaxNGFreeParserCtxt
@@ -47,6 +52,7 @@ _xmlRelaxNGSetValidStructuredErrors
 _xmlRelaxNGValidateDoc
 _xmlRemoveProp
 _xmlResetLastError
+_xmlSAX2StartDocument
 _xmlSaveClose
 _xmlSaveDoc
 _xmlSaveSetIndentString
@@ -66,6 +72,7 @@ _xmlSearchNs
 _xmlSetNs
 _xmlSetNsProp
 _xmlSetWinPathEnabled
+_xmlStopParser
 _xmlUnlinkNode
 _xmlXIncludeFreeContext
 _xmlXIncludeNewContext

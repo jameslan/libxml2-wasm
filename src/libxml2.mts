@@ -73,6 +73,12 @@ export interface ErrorDetail {
 }
 
 /**
+ * libxml2 xmlErrorLevel: diagnostics at this severity or above are failures.
+ * @internal
+ */
+export const XML_ERR_ERROR = 2;
+
+/**
  * An exception class represents the error in libxml2.
  */
 export class XmlLibError extends XmlError {
@@ -558,6 +564,541 @@ export function xmlCleanupInputProvider(): void {
 }
 
 /**
+ * An attribute of an element, reported by {@link XmlSaxHandler#onStartElement}.
+ *
+ * @see {@link XmlSaxHandler}
+ */
+export interface XmlSaxAttribute {
+    /**
+     * The local name of the attribute, without the namespace prefix.
+     */
+    localName: string;
+
+    /**
+     * The namespace prefix of the attribute, or `null` if it has none.
+     */
+    prefix: string | null;
+
+    /**
+     * The namespace URI of the attribute, or `null` if it has none.
+     */
+    namespaceUri: string | null;
+
+    /**
+     * The attribute value.
+     *
+     * Character references and predefined entities are already substituted,
+     * with two exceptions mirroring libxml2's SAX behavior, both lifted by
+     * {@link ParseOption.XML_PARSE_NOENT | XML_PARSE_NOENT}:
+     * an ampersand - however it is written, `&amp;` or `&#38;` -
+     * is reported as the character reference `&#38;`,
+     * and a reference to an entity declared in the DTD is passed through
+     * literally (`&name;`), not substituted.
+     */
+    value: string;
+}
+
+/**
+ * SAX callbacks invoked by an {@link XmlSaxParser} while it parses the document.
+ *
+ * All callbacks are optional; events without a callback are skipped without
+ * crossing the WebAssembly boundary.
+ * The set of reported events is fixed when the parser is created,
+ * but the callback for a reported event is looked up on the handler at
+ * every delivery: adding a callback that was absent at creation does not
+ * enable its event, while replacing or removing one that was present
+ * takes effect at once.
+ *
+ * Note that libxml2 delivers all names and character data in UTF-8,
+ * regardless of the encoding of the input document.
+ *
+ * The callbacks correspond to the fields of libxml2's `xmlSAXHandler`
+ * of the same name without the `on` prefix, except for
+ * {@link onStartElement} and {@link onEndElement}, which correspond to
+ * `startElementNs` and `endElementNs`, and {@link onCdata}, which
+ * corresponds to `cdataBlock`.
+ *
+ * @see {@link XmlSaxParser}
+ */
+export interface XmlSaxHandler {
+    /**
+     * Called when the parser starts processing the document,
+     * before any other callback.
+     */
+    onStartDocument?: () => void;
+
+    /**
+     * Called at the end of the document,
+     * when {@link XmlSaxParser#finish} processed the last pending events.
+     */
+    onEndDocument?: () => void;
+
+    /**
+     * Called after a start tag, with its namespace information.
+     *
+     * @param localName The local name of the element, without the namespace prefix
+     * @param prefix The namespace prefix of the element, or `null` if it has none
+     * @param namespaceUri The namespace URI of the element, or `null` if it has none
+     * @param namespaces The namespaces declared on this element,
+     * as `[prefix, uri]` pairs; the prefix is `null` for a default namespace declaration
+     * @param attributes The attributes of the element; default attributes
+     * declared in the DTD are included only when
+     * {@link ParseOption.XML_PARSE_DTDATTR} was set on the parser
+     */
+    onStartElement?: (
+        localName: string,
+        prefix: string | null,
+        namespaceUri: string | null,
+        namespaces: [prefix: string | null, uri: string][],
+        attributes: XmlSaxAttribute[],
+    ) => void;
+
+    /**
+     * Called after an end tag (or at the end of an empty element tag).
+     *
+     * @param localName The local name of the element, without the namespace prefix
+     * @param prefix The namespace prefix of the element, or `null` if it has none
+     * @param namespaceUri The namespace URI of the element, or `null` if it has none
+     */
+    onEndElement?: (
+        localName: string,
+        prefix: string | null,
+        namespaceUri: string | null,
+    ) => void;
+
+    /**
+     * Called with a run of character data.
+     *
+     * `data` holds UTF-8 encoded bytes and is a view into the WebAssembly memory:
+     * it is valid only during the callback, and only until the WebAssembly
+     * memory grows - calling into any API of this library, even on another
+     * document or parser, may grow the memory and silently detach the view.
+     * Copy the bytes (e.g. with `data.slice()`) before retaining them or
+     * calling into the library.
+     *
+     * libxml2 may deliver a single text node as many consecutive calls,
+     * and there is no guarantee that the split falls on a UTF-8 character
+     * boundary.
+     * To get the text, concatenate the bytes of consecutive calls,
+     * or decode them with a streaming `TextDecoder`
+     * (`decoder.decode(data, { stream: true })`);
+     * don't decode each chunk in isolation.
+     *
+     * @param data UTF-8 encoded character data, valid only during the callback
+     */
+    onCharacters?: (data: Uint8Array) => void;
+
+    /**
+     * Called with the content of a CDATA section.
+     *
+     * If this callback is not set, CDATA content is reported through
+     * {@link onCharacters} instead.
+     *
+     * `data` is subject to the same validity and splitting rules as
+     * {@link onCharacters}.
+     *
+     * @param data UTF-8 encoded content of the CDATA section,
+     * valid only during the callback
+     */
+    onCdata?: (data: Uint8Array) => void;
+
+    /**
+     * Called after a comment.
+     *
+     * @param text The content of the comment
+     */
+    onComment?: (text: string) => void;
+
+    /**
+     * Called after a processing instruction.
+     *
+     * @param target The target of the processing instruction
+     * @param data The data of the processing instruction,
+     * or `null` if it has none
+     */
+    onProcessingInstruction?: (target: string, data: string | null) => void;
+}
+
+/**
+ * The JavaScript side of a push parser context,
+ * to be handed to {@link xmlParseChunk} along with it.
+ * @internal
+ */
+export interface SaxParserContext {
+    readonly handler: XmlSaxHandler;
+    // A value thrown by a handler callback, to be rethrown after xmlParseChunk returns
+    failure?: { error: unknown };
+    // Whether XML_PARSE_DTDATTR is set: libxml2 always appends
+    // DTD-defaulted attributes to the end of startElementNs's attribute
+    // array, counted separately in nb_defaulted, and expects the consumer
+    // to trim them when the option is off, the same way its own tree-building
+    // SAX2 callback does.
+    readonly reportDtdDefaultedAttrs: boolean;
+    // The names decoded so far, by their address (see saxName)
+    readonly names: Map<CString, string>;
+}
+
+// The most names that a dispatch context remembers. A document seldom uses
+// more than a few dozen; one made of nothing but distinct names should not
+// make the parser hold on to all of them.
+const SAX_NAME_CACHE_SIZE = 4096;
+
+// Decode the name of an element or an attribute, a prefix or a namespace URI.
+// libxml2 interns these in the dictionary of the parser context, where a
+// string keeps its address and its content for as long as the context lives,
+// and a document repeats the same few all the time: each is decoded once.
+function saxName(context: SaxParserContext, str: CString): string {
+    let name = context.names.get(str);
+    if (name === undefined) {
+        name = libxml2.UTF8ToString(str);
+        if (context.names.size < SAX_NAME_CACHE_SIZE) {
+            context.names.set(str, name);
+        }
+    }
+    return name;
+}
+
+function nullableSaxName(context: SaxParserContext, str: CString): string | null {
+    return str === 0 ? null : saxName(context, str);
+}
+
+// The dispatch context of the parser that xmlParseChunk is running for:
+// libxml2 invokes the SAX callbacks from within that call only.
+// It is set for the duration of the call and no longer: a handler usually
+// refers back to its own parser - that is how stop() is called - so holding
+// the context any longer would root the parser in this module and keep it
+// from ever being garbage collected.
+let activeSax: SaxParserContext | undefined;
+
+// Build a SAX callback. All of them share one skeleton: find the dispatch
+// context, suppress events after a failure, and never let a JS exception
+// thrown by a handler callback unwind through the C frames of the parser -
+// that would skip their cleanup - by stopping the parser and holding the
+// exception until xmlParseChunk returns.
+// `native` is libxml2's own callback of the slot, for a slot libxml2 depends
+// on (see SAX_KEPT_SLOTS): it then runs first, whatever the handler does.
+function saxCallback(
+    sig: string,
+    invoke: (context: SaxParserContext, ...args: number[]) => void,
+    native?: (ctxt: XmlParserCtxtPtr, ...args: number[]) => void,
+): Pointer {
+    const report = (ctxt: XmlParserCtxtPtr, ...args: number[]) => {
+        const context = activeSax;
+        /* c8 ignore next 3, defensive: callbacks are suppressed after a failure */
+        if (!context || context.failure) {
+            return;
+        }
+        try {
+            invoke(context, ...args);
+        } catch (err) {
+            context.failure = { error: err };
+            libxml2._xmlStopParser(ctxt);
+        }
+    };
+    return libxml2.addFunction(native ? (ctxt: XmlParserCtxtPtr, ...args: number[]) => {
+        native(ctxt, ...args);
+        report(ctxt, ...args);
+    } : report, sig);
+}
+
+// libxml2's own startDocument creates the document in which its DTD callbacks
+// keep the declarations; without it, each of them returns without doing anything.
+const saxStartDocument = saxCallback('vi', (context) => {
+    context.handler.onStartDocument?.();
+}, libxml2._xmlSAX2StartDocument);
+
+const saxEndDocument = saxCallback('vi', (context) => {
+    context.handler.onEndDocument?.();
+});
+
+const saxStartElementNs = saxCallback('viiiiiiiii', (
+    context,
+    localName,
+    prefix,
+    uri,
+    nbNamespaces,
+    namespaces,
+    nbAttributes,
+    nbDefaulted,
+    attributes,
+) => {
+    // the C callback stays installed when the JS one is removed mid-parse;
+    // skip the marshalling below too, not just the invocation
+    if (!context.handler.onStartElement) {
+        return;
+    }
+    // pointers are aligned to their own size and fit in HEAP32:
+    // the memory is capped at 2GB (the ALLOW_MEMORY_GROWTH default)
+    const ptrs = libxml2.HEAP32;
+    // namespaces is an array of nbNamespaces (prefix, uri) pointer pairs
+    const nsDecls: [string | null, string][] = [];
+    const nsBase = namespaces / ptrs.BYTES_PER_ELEMENT;
+    for (let slot = nsBase, end = nsBase + nbNamespaces * 2; slot < end; slot += 2) {
+        nsDecls.push([
+            nullableSaxName(context, ptrs[slot]),
+            saxName(context, ptrs[slot + 1]),
+        ]);
+    }
+    // attributes is an array of nbAttributes
+    // (localname, prefix, uri, value, end) pointer quintuplets;
+    // the value is NOT null terminated, it spans [value, end)
+    // DTD-defaulted attributes (counted in nbDefaulted) are appended after
+    // the ones actually written in the document; drop them unless the
+    // consumer asked for them, mirroring libxml2's own xmlSAX2StartElementNs
+    const reportedAttributes = context.reportDtdDefaultedAttrs
+        ? nbAttributes
+        : nbAttributes - nbDefaulted;
+    const attrs: XmlSaxAttribute[] = [];
+    const attrBase = attributes / ptrs.BYTES_PER_ELEMENT;
+    for (let slot = attrBase, end = attrBase + reportedAttributes * 5; slot < end; slot += 5) {
+        const value = ptrs[slot + 3];
+        const valueEnd = ptrs[slot + 4];
+        attrs.push({
+            localName: saxName(context, ptrs[slot]),
+            prefix: nullableSaxName(context, ptrs[slot + 1]),
+            namespaceUri: nullableSaxName(context, ptrs[slot + 2]),
+            value: valueEnd > value ? libxml2.UTF8ToString(value, valueEnd - value) : '',
+        });
+    }
+    context.handler.onStartElement(
+        saxName(context, localName),
+        nullableSaxName(context, prefix),
+        nullableSaxName(context, uri),
+        nsDecls,
+        attrs,
+    );
+});
+
+const saxEndElementNs = saxCallback('viiii', (context, localName, prefix, uri) => {
+    context.handler.onEndElement?.(
+        saxName(context, localName),
+        nullableSaxName(context, prefix),
+        nullableSaxName(context, uri),
+    );
+});
+
+const saxCharacters = saxCallback('viii', (context, ch, len) => {
+    context.handler.onCharacters?.(libxml2.HEAPU8.subarray(ch, ch + len));
+});
+
+const saxCdataBlock = saxCallback('viii', (context, ch, len) => {
+    context.handler.onCdata?.(libxml2.HEAPU8.subarray(ch, ch + len));
+});
+
+const saxComment = saxCallback('vii', (context, text) => {
+    context.handler.onComment?.(libxml2.UTF8ToString(text));
+});
+
+const saxProcessingInstruction = saxCallback('viii', (context, target, data) => {
+    context.handler.onProcessingInstruction?.(
+        libxml2.UTF8ToString(target),
+        nullableUTF8ToString(data),
+    );
+});
+
+/**
+ * Field slots of struct xmlSAXHandler (each field takes one pointer-sized slot).
+ *
+ * Pinned to the field order in the libxml2 submodule's include/libxml/parser.h:
+ *
+ *  0 internalSubset      1 isStandalone          2 hasInternalSubset
+ *  3 hasExternalSubset   4 resolveEntity         5 getEntity
+ *  6 entityDecl          7 notationDecl          8 attributeDecl
+ *  9 elementDecl        10 unparsedEntityDecl   11 setDocumentLocator
+ * 12 startDocument      13 endDocument          14 startElement
+ * 15 endElement         16 reference            17 characters
+ * 18 ignorableWhitespace 19 processingInstruction 20 comment
+ * 21 warning            22 error                23 fatalError
+ * 24 getParameterEntity 25 cdataBlock           26 externalSubset
+ * 27 initialized        28 _private             29 startElementNs
+ * 30 endElementNs       31 serror
+ */
+enum SaxHandlerSlot {
+    internalSubset = 0,
+    isStandalone = 1,
+    hasInternalSubset = 2,
+    hasExternalSubset = 3,
+    resolveEntity = 4,
+    getEntity = 5,
+    entityDecl = 6,
+    notationDecl = 7,
+    attributeDecl = 8,
+    elementDecl = 9,
+    unparsedEntityDecl = 10,
+    startDocument = 12,
+    endDocument = 13,
+    characters = 17,
+    ignorableWhitespace = 18,
+    processingInstruction = 19,
+    comment = 20,
+    getParameterEntity = 24,
+    cdataBlock = 25,
+    externalSubset = 26,
+    initialized = 27,
+    startElementNs = 29,
+    endElementNs = 30,
+}
+
+const SAX_HANDLER_SLOT_COUNT = 32;
+
+// The slots of libxml2's own SAX2 handler that are kept: the callbacks
+// processing the DTD.
+// They have no JavaScript counterpart - getEntity has to return a libxml2
+// entity, externalSubset has to load and parse the external subset - and
+// libxml2 relies on them to keep the declarations of both subsets: left empty,
+// it neither expands parameter entities nor loads anything external, and
+// reports references to the entities it didn't keep as undeclared.
+// startDocument belongs to them: it creates the document that holds the DTD,
+// the only part of the input that the push parser retains.
+// `initialized` holds the magic value enabling the SAX2 interface, without
+// which libxml2 ignores startElementNs and endElementNs.
+const SAX_KEPT_SLOTS: readonly SaxHandlerSlot[] = [
+    SaxHandlerSlot.internalSubset,
+    SaxHandlerSlot.isStandalone,
+    SaxHandlerSlot.hasInternalSubset,
+    SaxHandlerSlot.hasExternalSubset,
+    SaxHandlerSlot.resolveEntity,
+    SaxHandlerSlot.getEntity,
+    SaxHandlerSlot.entityDecl,
+    SaxHandlerSlot.notationDecl,
+    SaxHandlerSlot.attributeDecl,
+    SaxHandlerSlot.elementDecl,
+    SaxHandlerSlot.unparsedEntityDecl,
+    SaxHandlerSlot.startDocument,
+    SaxHandlerSlot.getParameterEntity,
+    SaxHandlerSlot.externalSubset,
+    SaxHandlerSlot.initialized,
+];
+
+/**
+ * Create a libxml2 push parser context with SAX callbacks
+ * dispatching to `handler`.
+ *
+ * Only the struct slots for callbacks present on `handler` are populated
+ * with a JavaScript callback, so skipped events never cross the WebAssembly
+ * boundary; the DTD is left to libxml2's own callbacks (see SAX_KEPT_SLOTS).
+ *
+ * @param reportDtdDefaultedAttrs Whether XML_PARSE_DTDATTR is going to be set
+ * @returns the parser context - 0 on failure - and the dispatch context that
+ * {@link xmlParseChunk} needs.
+ * @internal
+ */
+export function xmlCreatePushParserCtxt(
+    handler: XmlSaxHandler,
+    filename: string | null,
+    reportDtdDefaultedAttrs: boolean,
+): [XmlParserCtxtPtr, SaxParserContext] {
+    const context: SaxParserContext = { handler, reportDtdDefaultedAttrs, names: new Map() };
+    // Created without a handler, the context gets libxml2's own SAX2 one.
+    // The user data is left NULL as well: libxml2's callbacks expect it to be
+    // the context itself, which is what it then defaults to.
+    const ctxt = withStringUTF8(
+        filename,
+        (buf) => libxml2._xmlCreatePushParserCtxt(0, 0, 0, 0, buf),
+    );
+    /* c8 ignore next 3, defensive: the creation fails only when out of memory */
+    if (!ctxt) {
+        return [0, context];
+    }
+    // Of that handler keep the DTD callbacks only: the others build the
+    // document tree, which this parser is there to avoid.
+    // The view is taken only now: the creation may have grown the memory,
+    // which replaces the HEAP views.
+    const slots = libxml2.HEAP32;
+    const base = libxml2._xmlCtxtGetSaxHandler(ctxt) / slots.BYTES_PER_ELEMENT;
+    for (let slot = 0; slot < SAX_HANDLER_SLOT_COUNT; slot += 1) {
+        if (!SAX_KEPT_SLOTS.includes(slot)) {
+            slots[base + slot] = 0;
+        }
+    }
+    if (handler.onStartDocument) {
+        slots[base + SaxHandlerSlot.startDocument] = saxStartDocument;
+    }
+    if (handler.onEndDocument) {
+        slots[base + SaxHandlerSlot.endDocument] = saxEndDocument;
+    }
+    if (handler.onStartElement) {
+        slots[base + SaxHandlerSlot.startElementNs] = saxStartElementNs;
+    }
+    if (handler.onEndElement) {
+        slots[base + SaxHandlerSlot.endElementNs] = saxEndElementNs;
+    }
+    if (handler.onCharacters) {
+        slots[base + SaxHandlerSlot.characters] = saxCharacters;
+        // Deliver whitespace-only character data through the same callback;
+        // per the xmlSAXHandler docs, ignorableWhitespace should always be set
+        // to the same value as characters, otherwise the parser tries to
+        // detect "ignorable" whitespace, which is unreliable in push mode.
+        slots[base + SaxHandlerSlot.ignorableWhitespace] = saxCharacters;
+    }
+    if (handler.onCdata) {
+        slots[base + SaxHandlerSlot.cdataBlock] = saxCdataBlock;
+    }
+    if (handler.onComment) {
+        slots[base + SaxHandlerSlot.comment] = saxComment;
+    }
+    if (handler.onProcessingInstruction) {
+        slots[base + SaxHandlerSlot.processingInstruction] = saxProcessingInstruction;
+    }
+    return [ctxt, context];
+}
+
+/**
+ * Parse a chunk of data with a push parser context.
+ *
+ * Rethrows the exception if a SAX callback of the chunk threw one.
+ *
+ * @param context The dispatch context that {@link xmlCreatePushParserCtxt}
+ * returned along with `ctxt`
+ * @returns the xmlParserErrors code of the parse, 0 on success.
+ * @internal
+ */
+export function xmlParseChunk(
+    ctxt: XmlParserCtxtPtr,
+    context: SaxParserContext,
+    chunk: Uint8Array | null,
+    terminate: boolean,
+): number {
+    const flag = terminate ? 1 : 0;
+    // a callback may parse with another parser: restore the context of this one
+    const outer = activeSax;
+    activeSax = context;
+    let ret;
+    try {
+        if (chunk) {
+            ret = withCString(chunk, (buf, len) => libxml2._xmlParseChunk(ctxt, buf, len, flag));
+        } else {
+            ret = libxml2._xmlParseChunk(ctxt, 0, 0, flag);
+        }
+    } finally {
+        activeSax = outer;
+    }
+    if (context.failure) {
+        const { error: err } = context.failure;
+        delete context.failure;
+        throw err;
+    }
+    return ret;
+}
+
+/**
+ * Free a push parser context created by {@link xmlCreatePushParserCtxt}.
+ * @internal
+ */
+export function xmlFreeSaxParserCtxt(ctxt: XmlParserCtxtPtr): void {
+    // The document that libxml2's startDocument callback created to hold the
+    // DTD belongs to the caller, as the result of a tree building parse does:
+    // xmlFreeParserCtxt doesn't free it. xmlCtxtGetDocument detaches it from
+    // the context, either handing it over or freeing it itself (after a
+    // fatal error).
+    const doc = libxml2._xmlCtxtGetDocument(ctxt);
+    if (doc) {
+        libxml2._xmlFreeDoc(doc);
+    }
+    libxml2._xmlFreeParserCtxt(ctxt);
+}
+
+/**
  * Options to be passed in the call to saving functions
  *
  * @default If not specified, `{ format: true }` will be used.
@@ -739,8 +1280,8 @@ export function xmlSaveSetIndentString(
  * @returns The pointer to the allocated memory. Caller must free with {@link free}.
  */
 export function allocCStringArray(strings: string[]): Pointer {
-    // Calculate total size needed
-    const pointerArraySize = (strings.length + 1) * 4; // +1 for NULL terminator
+    // Calculate total size needed; the pointer array is NULL terminated (+1)
+    const pointerArraySize = (strings.length + 1) * libxml2.HEAP32.BYTES_PER_ELEMENT;
     const stringSizes = strings.map((s) => libxml2.lengthBytesUTF8(s) + 1);
     const totalStringSize = stringSizes.reduce((sum, size) => sum + size, 0);
     const totalSize = pointerArraySize + totalStringSize;
@@ -770,6 +1311,7 @@ export const xmlAddChild = libxml2._xmlAddChild;
 export const xmlAddNextSibling = libxml2._xmlAddNextSibling;
 export const xmlAddPrevSibling = libxml2._xmlAddPrevSibling;
 export const xmlCtxtSetErrorHandler = libxml2._xmlCtxtSetErrorHandler;
+export const xmlCtxtSetOptions = libxml2._xmlCtxtSetOptions;
 export const xmlCtxtValidateDtd = libxml2._xmlCtxtValidateDtd;
 export const xmlDocGetRootElement = libxml2._xmlDocGetRootElement;
 export const xmlDocSetRootElement = libxml2._xmlDocSetRootElement;
@@ -806,6 +1348,7 @@ export const xmlSchemaSetValidStructuredErrors = libxml2._xmlSchemaSetValidStruc
 export const xmlSchemaValidateDoc = libxml2._xmlSchemaValidateDoc;
 export const xmlSchemaValidateOneElement = libxml2._xmlSchemaValidateOneElement;
 export const xmlSetNs = libxml2._xmlSetNs;
+export const xmlStopParser = libxml2._xmlStopParser;
 export const xmlUnlinkNode = libxml2._xmlUnlinkNode;
 export const xmlXIncludeFreeContext = libxml2._xmlXIncludeFreeContext;
 export const xmlXIncludeNewContext = libxml2._xmlXIncludeNewContext;
