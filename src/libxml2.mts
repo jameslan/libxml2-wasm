@@ -801,12 +801,13 @@ const saxStartElementNs = saxCallback('viiiiiiiii', (
     if (!context.handler.onStartElement) {
         return;
     }
-    // pointers are 4-byte aligned and fit in HEAP32:
+    // pointers are aligned to their own size and fit in HEAP32:
     // the memory is capped at 2GB (the ALLOW_MEMORY_GROWTH default)
     const ptrs = libxml2.HEAP32;
     // namespaces is an array of nbNamespaces (prefix, uri) pointer pairs
     const nsDecls: [string | null, string][] = [];
-    for (let slot = namespaces / 4, end = slot + nbNamespaces * 2; slot < end; slot += 2) {
+    const nsBase = namespaces / ptrs.BYTES_PER_ELEMENT;
+    for (let slot = nsBase, end = nsBase + nbNamespaces * 2; slot < end; slot += 2) {
         nsDecls.push([
             nullableUTF8ToString(ptrs[slot]),
             libxml2.UTF8ToString(ptrs[slot + 1]),
@@ -822,7 +823,8 @@ const saxStartElementNs = saxCallback('viiiiiiiii', (
         ? nbAttributes
         : nbAttributes - nbDefaulted;
     const attrs: XmlSaxAttribute[] = [];
-    for (let slot = attributes / 4, end = slot + reportedAttributes * 5; slot < end; slot += 5) {
+    const attrBase = attributes / ptrs.BYTES_PER_ELEMENT;
+    for (let slot = attrBase, end = attrBase + reportedAttributes * 5; slot < end; slot += 5) {
         const value = ptrs[slot + 3];
         const valueEnd = ptrs[slot + 4];
         attrs.push({
@@ -869,7 +871,7 @@ const saxProcessingInstruction = saxCallback('viii', (context, target, data) => 
 });
 
 /**
- * Field slots of struct xmlSAXHandler (each field is one 4-byte slot on wasm32).
+ * Field slots of struct xmlSAXHandler (each field takes one pointer-sized slot).
  *
  * Pinned to the field order in the libxml2 submodule's include/libxml/parser.h:
  *
@@ -1246,8 +1248,8 @@ export function xmlSaveSetIndentString(
  * @returns The pointer to the allocated memory. Caller must free with {@link free}.
  */
 export function allocCStringArray(strings: string[]): Pointer {
-    // Calculate total size needed
-    const pointerArraySize = (strings.length + 1) * 4; // +1 for NULL terminator
+    // Calculate total size needed; the pointer array is NULL terminated (+1)
+    const pointerArraySize = (strings.length + 1) * libxml2.HEAP32.BYTES_PER_ELEMENT;
     const stringSizes = strings.map((s) => libxml2.lengthBytesUTF8(s) + 1);
     const totalStringSize = stringSizes.reduce((sum, size) => sum + size, 0);
     const totalSize = pointerArraySize + totalStringSize;
